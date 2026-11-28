@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Set360x
+Comment=Manage Xbox 360 files, images and FTP transfers
+Comment[pt_BR]=Gerencie imagens, conteúdo e transferências FTP do Xbox 360
+Exec=set360x
+Icon=app.x360pocket
+Terminal=false
+Categories=Utility;FileTools;
+StartupNotify=true

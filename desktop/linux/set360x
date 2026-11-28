@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+bindir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+jar="$bindir/../share/set360x/set360x.jar"
+exec java -Dfile.encoding=UTF-8 -jar "$jar" "$@"
