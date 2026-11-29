@@ -32,6 +32,14 @@ final class TransferPanel {
     TransferPanel(DesktopApp app) {
         this.app = app;
         queue = new TransferQueue(null, event -> changed.set(true));
+        int initialLimit = Math.max(1, Math.min(4, app.settings.getInt("parallelism", 1)));
+        queue.setParallelism(initialLimit);
+        JSpinner parallel = new JSpinner(new SpinnerNumberModel(initialLimit, 1, 4, 1));
+        parallel.addChangeListener(event -> {
+            int limit = (Integer) parallel.getValue();
+            queue.setParallelism(limit);
+            app.settings.putInt("parallelism", limit);
+        });
         journal = new QueueJournal(app, queue);
         JPanel controls = form();
         field(controls, 0, "Origem local", source,
@@ -40,6 +48,7 @@ final class TransferPanel {
                 app.pick("Escolher destino…", destination, JFileChooser.DIRECTORIES_ONLY));
         field(controls, 2, "", row(hash, overwrite,
                 primary("Copiar", () -> app.guarded(this::copy))), null);
+        field(controls, 3, "Transferências simultâneas", parallel, null);
         plainTable(table);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setFillsViewportHeight(true);
@@ -177,6 +186,7 @@ final class TransferPanel {
             JobSnapshot job = queue.snapshot(id);
             StringBuilder result = new StringBuilder(job.label).append('\n').append(label(job.state));
             if (job.message != null) result.append('\n').append(job.message);
+            if (job.currentItem != null) result.append("\nArquivo atual: ").append(job.currentItem);
             for (String warning : job.warnings) result.append('\n').append(warning);
             result.append("\n\n").append(job.doneItems).append(" concluído(s), ").append(job.skippedItems)
                     .append(" ignorado(s), ").append(job.failedItems).append(" com falha.\n");
@@ -227,7 +237,14 @@ final class TransferPanel {
                 case 0 -> job.id;
                 case 1 -> job.label;
                 case 2 -> label(job.state);
-                case 3 -> job.totalBytes > 0 ? percent(job.doneBytes, job.totalBytes) + "%" : "—";
+                case 3 -> {
+                    String progress = job.totalBytes > 0 ? percent(job.doneBytes, job.totalBytes) + "%" : "—";
+                    if (job.bytesPerSecond > 0) {
+                        progress += " · " + (job.bytesPerSecond / 1024) + " KiB/s";
+                        if (job.remainingSeconds >= 0) progress += " · ~" + job.remainingSeconds + " s";
+                    }
+                    yield progress;
+                }
                 default -> (job.doneItems + job.skippedItems + job.failedItems) + " / " + job.totalItems;
             };
         }

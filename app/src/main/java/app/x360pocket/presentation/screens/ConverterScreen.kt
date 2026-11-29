@@ -31,6 +31,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
     val isoName by vm.isoName.collectAsStateWithLifecycle()
     val destUri by vm.destUri.collectAsStateWithLifecycle()
     val folderName by vm.folderName.collectAsStateWithLifecycle()
+    val batch by vm.batch.collectAsStateWithLifecycle()
 
     val pickIso = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.onIsoPicked(uri)
@@ -38,10 +39,14 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
     val pickDest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.onDestinationPicked(uri)
     }
+    val pickBatch = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.selectBatch(uris)
+    }
     val running = state is ExtractionUiState.Running
     val ready = state is ExtractionUiState.Ready ||
         state is ExtractionUiState.Finished || state is ExtractionUiState.GodFinished ||
-        state is ExtractionUiState.Cancelled || state is ExtractionUiState.Failed && isoName != null
+        state is ExtractionUiState.Cancelled || state is ExtractionUiState.BatchFinished ||
+        state is ExtractionUiState.Failed && isoName != null
     fun size(bytes: Long): String = Formatter.formatFileSize(ctx, bytes)
 
     ScreenList("Conversor") {
@@ -104,6 +109,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                     Text(size(s.bytes))
                     s.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
+                is ExtractionUiState.BatchFinished -> Text("${s.completed} conversão(ões) concluída(s).")
                 is ExtractionUiState.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
                 ExtractionUiState.Cancelled -> Text("Operação cancelada. Nada foi mantido no destino.")
             }
@@ -115,6 +121,12 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                 } else {
                     Button(onClick = vm::startExtraction, enabled = ready && destUri != null) { Text("Extrair para XEX") }
                     OutlinedButton(onClick = vm::startGod, enabled = ready && destUri != null) { Text("Converter para GOD") }
+                    OutlinedButton(onClick = { pickBatch.launch(arrayOf("*/*")) }) { Text("Selecionar ISOs para lote") }
+                    if (batch.isNotEmpty()) {
+                        Button(onClick = vm::startGodBatch, enabled = destUri != null && state != ExtractionUiState.Analyzing) {
+                            Text("Converter ${batch.size} ISOs para GOD")
+                        }
+                    }
                 }
                 Text(
                     "O GOD usa espaço interno temporário e grava o pacote na pasta escolhida.",
@@ -124,6 +136,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                 )
             }
         }
+        (state as? ExtractionUiState.BatchFinished)?.results?.forEach { result -> item { Text(result) } }
 
     }
 }

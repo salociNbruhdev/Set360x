@@ -13,6 +13,7 @@ import java.io.IOException
 
 class X360Application : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val processStartedAt = System.currentTimeMillis()
 
     val database: HistoryDatabase by lazy {
         Room.databaseBuilder(this, HistoryDatabase::class.java, "historico.db").build()
@@ -25,11 +26,18 @@ class X360Application : Application() {
     val godStagingDirectory by lazy {
         val directory = cacheDir.resolve("god-conversion")
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Pasta temporária GOD indisponível.")
-        directory.listFiles()?.filter { it.name.startsWith("set360x-god-") }?.forEach { it.deleteRecursively() }
         directory
     }
 
+    internal fun abandonedGodStages(): List<java.io.File> = godStagingDirectory.listFiles().orEmpty().filter {
+        it.isDirectory && it.name.matches(Regex("set360x-god-[0-9]+")) && it.lastModified() < processStartedAt
+    }
+
     val transferHub: TransferHub by lazy { TransferHub(this) }
+
+    internal fun pauseTransfers() {
+        appScope.launch { transferHub.jobs.value.forEach { transferHub.queue.pause(it.id) } }
+    }
 
     override fun onCreate() {
         super.onCreate()

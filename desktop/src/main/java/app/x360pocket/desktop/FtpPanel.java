@@ -11,6 +11,8 @@ import java.awt.BorderLayout;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -34,6 +36,7 @@ final class FtpPanel {
     private final JLabel location = new JLabel("Desconectado");
     private final JLabel warnings = new JLabel(" ");
     private final JCheckBox useTemp = new JCheckBox("Usar arquivo temporário nas transferências", true);
+    private final JCheckBox rememberDownload = new JCheckBox("Lembrar a pasta de download");
     private final DefaultListModel<EntryInfo> entries = new DefaultListModel<>();
     private final JList<EntryInfo> files = new JList<>(entries);
     private Connection active;
@@ -54,7 +57,9 @@ final class FtpPanel {
         field(controls, 2, "Credenciais", row(new JLabel("Usuário"), user, new JLabel("Senha"), password,
                 primary("Conectar", () -> app.guarded(this::connect)),
                 button("Testar conexão", () -> app.guarded(this::testConnection))), null);
-        field(controls, 3, "", useTemp, null);
+        field(controls, 3, "", row(useTemp, rememberDownload), null);
+        field(controls, 4, "", row(button("Exportar configurações…", () -> app.guarded(this::exportSettings)),
+                button("Restaurar configurações…", () -> app.guarded(this::restoreSettings))), null);
         label(host, "Host");
         label(port, "Porta");
         label(user, "Usuário");
@@ -177,9 +182,19 @@ final class FtpPanel {
     private void download() throws IOException {
         Connection connection = connection();
         EntryInfo entry = selection();
-        Path choice = app.choose("Salvar em pasta local", JFileChooser.DIRECTORIES_ONLY);
-        if (choice == null) return;
+        JFileChooser picker = new JFileChooser();
+        picker.setDialogTitle("Salvar em pasta local");
+        picker.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        String profileName = (String) saved.getSelectedItem();
+        Preferences profile = profileName == null ? null : profiles.node(key(profileName));
+        if (profile != null && rememberDownload.isSelected()) {
+            String previous = profile.get("download", "");
+            if (!previous.isBlank()) picker.setCurrentDirectory(new java.io.File(previous));
+        }
+        if (picker.showOpenDialog(app.frame) != JFileChooser.APPROVE_OPTION) return;
+        Path choice = picker.getSelectedFile().toPath();
         Path destination = TransferPanel.localDirectory(choice);
+        if (profile != null && rememberDownload.isSelected()) profile.put("download", destination.toString());
         app.previewAndEnqueue(new JobSpec("Download FTP de " + entry.name(), endpoint(connection),
                 PathUtil.join(directory, entry.name()), new LocalEndpoint(destination), entry.name())
                 .useTempFile(useTemp.isSelected()));
@@ -201,13 +216,16 @@ final class FtpPanel {
         if (name == null || name.isBlank()) return;
         name = name.strip();
         if (name.length() > 80) throw new IllegalArgumentException("Use um nome com até 80 caracteres.");
-        if (host.getText().isBlank()) throw new IllegalArgumentException("Informe o endereço do FTP.");
+        Connection configuration = formConnection();
         Preferences profile = profiles.node(key(name));
         profile.put("name", name);
         profile.put("host", host.getText().strip());
-        profile.put("port", port.getText().strip());
+        profile.putInt("port", configuration.config.port);
         profile.put("user", user.getText());
         profile.put("root", root.getText().strip());
+        profile.putBoolean("temporary", useTemp.isSelected());
+        profile.putBoolean("rememberDownload", rememberDownload.isSelected());
+        if (!rememberDownload.isSelected()) profile.remove("download");
         profile.flush();
         reloadProfiles(name);
     }
@@ -238,12 +256,80 @@ final class FtpPanel {
         port.setText(profile.get("port", "21"));
         user.setText(profile.get("user", "xbox"));
         root.setText(profile.get("root", "/"));
+        useTemp.setSelected(profile.getBoolean("temporary", true));
+        rememberDownload.setSelected(profile.getBoolean("rememberDownload", false));
         password.setText("");
         active = null;
         directory = "";
         entries.clear();
         warnings.setText(" ");
         location.setText("Desconectado");
+    }
+
+    private static final List<String> BACKUP_FIELDS = List.of("name", "host", "port", "user", "root", "temporary", "rememberDownload");
+
+    private void exportSettings() throws BackingStoreException, IOException {
+        JFileChooser picker = new JFileChooser();
+        picker.setSelectedFile(new java.io.File("set360x-configuracoes.properties"));
+        if (picker.showSaveDialog(app.frame) != JFileChooser.APPROVE_OPTION) return;
+        var backup = new java.util.Properties();
+        backup.setProperty("format", "set360x-desktop-settings-1");
+        backup.setProperty("parallelism", app.settings.get("parallelism", "1"));
+        backup.setProperty("library-view", app.settings.get("library-view", "Ícones"));
+        int count = 0;
+        for (String id : profiles.childrenNames()) {
+            Preferences profile = profiles.node(id);
+            if (profile.get("name", "").isBlank()) continue;
+            for (String field : BACKUP_FIELDS) backup.setProperty("profile." + count + "." + field, profile.get(field, ""));
+            count++;
+        }
+        backup.setProperty("count", Integer.toString(count));
+        try (var writer = Files.newBufferedWriter(picker.getSelectedFile().toPath(), StandardOpenOption.CREATE_NEW)) {
+            backup.store(writer, "Set360x");
+        }
+    }
+
+    private void restoreSettings() throws BackingStoreException, IOException {
+        Path input = app.choose("Restaurar configurações do Set360x", JFileChooser.FILES_ONLY);
+        if (input == null) return;
+        var backup = new java.util.Properties();
+        if (!Files.isRegularFile(input) || Files.size(input) > 512 * 1024) throw new IOException("Backup inválido ou maior que 512 KiB.");
+        try (var reader = Files.newBufferedReader(input)) { backup.load(reader); }
+        if (!"set360x-desktop-settings-1".equals(backup.getProperty("format"))) throw new IOException("Formato de backup incorreto.");
+        int count = Integer.parseInt(backup.getProperty("count", "-1"));
+        int parallel = Integer.parseInt(backup.getProperty("parallelism", "1"));
+        String view = backup.getProperty("library-view", "Ícones");
+        if (count < 0 || count > 250 || parallel < 1 || parallel > 4 || !List.of("Ícones", "Lista").contains(view)) {
+            throw new IOException("Configurações inválidas.");
+        }
+        var incoming = new java.util.ArrayList<java.util.Map<String, String>>();
+        for (int index = 0; index < count; index++) {
+            var fields = new java.util.HashMap<String, String>();
+            for (String field : BACKUP_FIELDS) {
+                String value = backup.getProperty("profile." + index + "." + field, "");
+                if (value.length() > 512 || value.chars().anyMatch(Character::isISOControl)) throw new IOException("Perfil inválido.");
+                fields.put(field, value);
+            }
+            int port = Integer.parseInt(fields.get("port"));
+            if (fields.get("name").isBlank() || fields.get("host").isBlank() || port < 1 || port > 65535) {
+                throw new IOException("Perfil inválido.");
+            }
+            incoming.add(fields);
+        }
+        int added = 0;
+        for (var fields : incoming) {
+            String id = key(fields.get("name"));
+            if (profiles.nodeExists(id)) continue;
+            Preferences profile = profiles.node(id);
+            fields.forEach((field, value) -> { if (!value.isEmpty()) profile.put(field, value); });
+            added++;
+        }
+        profiles.flush();
+        app.settings.putInt("parallelism", parallel);
+        app.settings.put("library-view", view);
+        app.transfer.queue.setParallelism(parallel);
+        reloadProfiles(null);
+        JOptionPane.showMessageDialog(app.frame, added + " perfil(is) novo(s). Reabra o aplicativo para atualizar os controles.");
     }
 
     private static String key(String name) {

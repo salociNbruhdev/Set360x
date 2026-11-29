@@ -35,6 +35,7 @@ final class ConversionPanel {
                 primary("Extrair para pasta XEX", () -> app.guarded(() -> convert(false))),
                 button("Converter para GOD", () -> app.guarded(() -> convert(true)))), null);
         field(controls, 3, "", trim, null);
+        field(controls, 4, "", row(button("Converter ISOs em lote…", () -> app.guarded(this::batch))), null);
         JPanel output = new JPanel(new BorderLayout(0, 8));
         output.setOpaque(false);
         JLabel label = new JLabel("Resultado da imagem");
@@ -114,6 +115,44 @@ final class ConversionPanel {
         return "Formato: " + summary.layout() + "\nArquivos: " + summary.fileCount()
                 + "\nPastas: " + summary.directoryCount() + "\nBytes de arquivos: " + summary.totalBytes()
                 + "\ndefault.xex: " + (summary.hasDefaultXex() ? "encontrado" : "ausente");
+    }
+
+    private void batch() throws IOException {
+        Path output = TransferPanel.localDirectory(path(destination, "Escolha uma pasta de saída existente."));
+        JFileChooser chooser = new JFileChooser();
+        chooser.setMultiSelectionEnabled(true);
+        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Imagens ISO", "iso"));
+        if (chooser.showOpenDialog(app.frame) != JFileChooser.APPROVE_OPTION) return;
+        var inputs = java.util.Arrays.stream(chooser.getSelectedFiles()).map(java.io.File::toPath).distinct().toList();
+        boolean reduce = trim.isSelected();
+        app.run("Conversão GOD em lote", true, true, task -> {
+            var report = new java.util.ArrayList<String>();
+            for (int index = 0; index < inputs.size(); index++) {
+                if (task.cancelled()) break;
+                Path file = inputs.get(index);
+                String label = (index + 1) + "/" + inputs.size() + " · " + file.getFileName();
+                task.update(label, 0, 0);
+                try (FileChannelSource image = FileChannelSource.open(file)) {
+                    long required = GodPackage.requiredBytes(image);
+                    if (required > Files.getFileStore(output).getUsableSpace()) {
+                        throw new IOException("Espaço insuficiente para " + required + " bytes.");
+                    }
+                    var generated = GodPackage.write(image, output,
+                            file.getFileName().toString().replaceFirst("(?i)\\.iso$", ""), reduce,
+                            new ProgressListener() {
+                                @Override public void onProgress(long done, long total, String current) {
+                                    task.update(label, done, total);
+                                }
+                                @Override public boolean isCancelled() { return task.cancelled(); }
+                            });
+                    report.add(label + " · concluído · " + generated.header());
+                } catch (IOException | RuntimeException e) {
+                    report.add(label + " · " + (task.cancelled() ? "cancelado" : e.getMessage()));
+                }
+            }
+            if (report.size() < inputs.size()) report.add((inputs.size() - report.size()) + " ISO(s) pendente(s).");
+            return String.join("\n", report);
+        }, result::setText);
     }
 
     private static String notes(java.util.List<String> warnings) {

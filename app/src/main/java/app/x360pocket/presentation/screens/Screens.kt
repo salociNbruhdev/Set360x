@@ -55,7 +55,7 @@ fun HomeScreen(onOpen: (Destination) -> Unit, vm: HistoryViewModel = viewModel()
 }
 
 @Composable
-fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit) {
+fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit, onOpenTools: () -> Unit) {
     ScreenList("Arquivos") {
         item {
             FeatureCard(
@@ -73,6 +73,7 @@ fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit) {
                 onClick = onOpenStorage,
             )
         }
+        item { OutlinedButton(onClick = onOpenTools) { Text("Ferramentas de arquivos") } }
     }
 }
 

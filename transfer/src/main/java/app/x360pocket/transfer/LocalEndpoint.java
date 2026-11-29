@@ -18,12 +18,22 @@ import java.util.List;
 /** Pasta do sistema de arquivos (java.nio). Usado nos testes da JVM e para armazenamento acessível por caminho. */
 public final class LocalEndpoint implements Endpoint {
     private final Path root;
+    private final String concurrencyRoot;
 
     public LocalEndpoint(Path root) {
         this.root = root.toAbsolutePath().normalize();
+        String key;
+        try {
+            key = "local:" + this.root.toRealPath().toString().replace(java.io.File.separatorChar, '/')
+                    .toLowerCase(java.util.Locale.ROOT);
+        } catch (IOException e) {
+            key = null;
+        }
+        concurrencyRoot = key;
     }
 
     @Override public String label() { return root.toString(); }
+    @Override public String concurrencyRoot() { return concurrencyRoot; }
     public Path root() { return root; }
 
     private Path resolve(String rel) throws TransferException {

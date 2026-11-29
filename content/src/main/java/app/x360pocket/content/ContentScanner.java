@@ -34,6 +34,11 @@ public final class ContentScanner {
 
     private ContentScanner() { }
 
+    /** Retém somente cabeçalhos da última varredura concluída. As partes GOD são sempre enumeradas. */
+    public static final class Cache {
+        private Map<String, ContentItem> headers = Map.of();
+    }
+
     /** Aceita a pasta Content, a 0000000000000000 ou uma pasta que já contenha os Title IDs. */
     public static TreeNode locateRoot(TreeNode selected) throws IOException {
         if (selected.name().equals(ROOT_NAME)) return selected;
@@ -57,11 +62,17 @@ public final class ContentScanner {
     }
 
     public static ScanResult scan(TreeNode selected, ScanListener listener) throws IOException {
+        return scan(selected, listener, null);
+    }
+
+    public static ScanResult scan(TreeNode selected, ScanListener listener, Cache cache) throws IOException {
         ScanListener l = listener == null ? ScanListener.NONE : listener;
         TreeNode root = locateRoot(selected);
         List<ContentItem> items = new ArrayList<>();
         List<String> unexpected = new ArrayList<>();
         long[] analyzed = {0};
+        Map<String, ContentItem> previous = cache == null ? Map.of() : cache.headers;
+        Map<String, ContentItem> next = cache == null ? null : new HashMap<>();
         for (TreeNode title : root.children()) {
             check(l);
             if (!title.isDirectory() || !isHex8(title.name())) {
@@ -75,14 +86,17 @@ public final class ContentScanner {
                     unexpected.add(titleId + "/" + type.name());
                     continue;
                 }
-                scanTypeFolder(titleId, type, items, unexpected, analyzed, l);
+                scanTypeFolder(titleId, type, items, unexpected, analyzed, l, previous, next);
             }
         }
+        check(l);
+        if (cache != null) cache.headers = next;
         return new ScanResult(root.name(), markDuplicates(items), unexpected, analyzed[0]);
     }
 
     private static void scanTypeFolder(String titleId, TreeNode type, List<ContentItem> items,
-                                       List<String> unexpected, long[] analyzed, ScanListener l) throws IOException {
+                                       List<String> unexpected, long[] analyzed, ScanListener l,
+                                       Map<String, ContentItem> previous, Map<String, ContentItem> next) throws IOException {
         String typeCode = type.name().toUpperCase(Locale.ROOT);
         String base = titleId + "/" + typeCode + "/";
         Map<String, ContentItem> byName = new LinkedHashMap<>();
@@ -94,6 +108,7 @@ public final class ContentScanner {
                     long total = 0;
                     int count = 0;
                     for (TreeNode part : n.children()) {
+                        check(l);
                         if (!part.isDirectory()) {
                             total += Math.max(0, part.length());
                             count++;
@@ -106,9 +121,17 @@ public final class ContentScanner {
                 }
                 continue;
             }
-            analyzed[0]++;
-            l.onProgress(analyzed[0], base + n.name());
-            byName.put(n.name().toLowerCase(Locale.ROOT), analyzeFile(base + n.name(), n, titleId, typeCode));
+            String path = base + n.name();
+            String revision = next == null ? null : n.revision();
+            String key = revision == null ? null : path + "\n" + revision;
+            ContentItem item = key == null ? null : previous.get(key);
+            if (item == null) {
+                analyzed[0]++;
+                l.onProgress(analyzed[0], path);
+                item = analyzeFile(path, n, titleId, typeCode);
+            }
+            if (key != null && item.state != IdState.UNREADABLE) next.put(key, item);
+            byName.put(n.name().toLowerCase(Locale.ROOT), item);
         }
         for (Map.Entry<String, ContentItem> e : byName.entrySet()) {
             long[] d = dataDirs.remove(e.getKey());

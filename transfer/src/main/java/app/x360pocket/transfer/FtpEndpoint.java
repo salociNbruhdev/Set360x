@@ -46,6 +46,7 @@ public final class FtpEndpoint implements Endpoint {
     public Address address() { return new Address(cfg.host, cfg.port, cfg.user, base); }
 
     @Override public String label() { return "ftp://" + cfg.host + ":" + cfg.port + base; }
+    @Override public String concurrencyRoot() { return "ftp:"; }
 
     private String abs(String rel) throws TransferException {
         PathUtil.validateRelative(rel);

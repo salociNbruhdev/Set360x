@@ -23,19 +23,27 @@ final class DesktopTheme {
     static final Color PANEL = new Color(0x151C16);
     static final Color INSET = new Color(0x101611);
     static final Color CONTROL = new Color(0x242E25);
-    static final Color LINE = new Color(0x354338);
+    static Color LINE = new Color(0x354338);
     static final Color TEXT = new Color(0xECF2E9);
-    static final Color MUTED = new Color(0xACBAAB);
+    static Color MUTED = new Color(0xACBAAB);
     static final Color ACCENT = new Color(0xA9F52B);
     static final Color ACCENT_INK = new Color(0x17220D);
-    static final Color SELECTED = new Color(0x253820);
+    static Color SELECTED = new Color(0x253820);
 
-    private static final FontUIResource BODY = new FontUIResource(Font.SANS_SERIF, Font.PLAIN, 13);
-    private static final FontUIResource STRONG = new FontUIResource(Font.SANS_SERIF, Font.BOLD, 13);
+    private static FontUIResource BODY = new FontUIResource(Font.SANS_SERIF, Font.PLAIN, 13);
+    private static FontUIResource STRONG = new FontUIResource(Font.SANS_SERIF, Font.BOLD, 13);
 
     private DesktopTheme() {}
 
     static void install() {
+        var settings = java.util.prefs.Preferences.userRoot().node("app/x360pocket/desktop");
+        int size = Math.max(13, Math.min(18, settings.getInt("text-size", 13)));
+        BODY = new FontUIResource(Font.SANS_SERIF, Font.PLAIN, size);
+        STRONG = new FontUIResource(Font.SANS_SERIF, Font.BOLD, size);
+        boolean contrast = settings.getBoolean("higher-contrast", false);
+        LINE = new Color(contrast ? 0x899C87 : 0x354338);
+        MUTED = new Color(contrast ? 0xDFEDDD : 0xACBAAB);
+        SELECTED = new Color(contrast ? 0x495F3E : 0x253820);
         MetalLookAndFeel.setCurrentTheme(new DefaultMetalTheme() {
             @Override public String getName() { return "Set360x"; }
             @Override protected ColorUIResource getPrimary1() { return ui(new Color(0x466640)); }

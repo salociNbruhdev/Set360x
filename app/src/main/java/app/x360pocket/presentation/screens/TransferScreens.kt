@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -58,7 +60,13 @@ private fun stateLabel(s: JobState) = when (s) {
 private fun OptionsRow(vm: TransferViewModel) {
     val overwrite by vm.overwrite.collectAsStateWithLifecycle()
     val hash by vm.hashVerify.collectAsStateWithLifecycle()
+    val parallel by vm.parallelism.collectAsStateWithLifecycle()
     Column {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Transferências simultâneas: $parallel")
+            TextButton(enabled = parallel > 1, onClick = { vm.setParallelism(parallel - 1) }) { Text("Diminuir") }
+            TextButton(enabled = parallel < 4, onClick = { vm.setParallelism(parallel + 1) }) { Text("Aumentar") }
+        }
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Checkbox(checked = overwrite, onCheckedChange = vm::setOverwrite)
             Text("Substituir arquivos que já existem (só depois da cópia nova estar completa)", style = MaterialTheme.typography.bodySmall)
@@ -103,6 +111,10 @@ fun LazyListScope.queueSection(vm: TransferViewModel, jobs: List<JobSnapshot>, c
                         style = MaterialTheme.typography.bodySmall,
                     )
                     j.currentItem?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (j.bytesPerSecond > 0) {
+                        val eta = if (j.remainingSeconds >= 0) " · ~${j.remainingSeconds} s restantes" else ""
+                        Text("${Formatter.formatFileSize(ctx, j.bytesPerSecond)}/s$eta", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 j.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 j.warnings.forEach { Text("Aviso: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -152,6 +164,12 @@ fun FtpScreen(vm: TransferViewModel) {
         if (uri != null && e != null) vm.download(e, uri)
         pendingDownload = null
     }
+    val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        if (it != null) vm.exportSettings(it)
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) vm.importSettings(it)
+    }
 
     ScreenList("FTP") {
         item {
@@ -191,6 +209,8 @@ fun FtpScreen(vm: TransferViewModel) {
                 }
             }
             item { Button(onClick = { creating = true }) { Text("Adicionar console") } }
+            item { OutlinedButton(onClick = { backup.launch("set360x-configuracoes.json") }) { Text("Exportar configurações") } }
+            item { OutlinedButton(onClick = { restore.launch(arrayOf("application/json", "text/plain")) }) { Text("Restaurar configurações") } }
         } else {
             item { Text("${current.name} — /${browse.path}", style = MaterialTheme.typography.titleMedium) }
             item {
@@ -220,7 +240,12 @@ fun FtpScreen(vm: TransferViewModel) {
                         Text((if (e.isDirectory) "📁 " else "") + e.name(), style = MaterialTheme.typography.bodyLarge)
                         if (!e.isDirectory) Text(Formatter.formatFileSize(ctx, e.size()), style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = { pendingDownload = e; pickDest.launch(null) }) { Text("Baixar") }
+                    Column {
+                        vm.savedDownload()?.let { saved ->
+                            TextButton(onClick = { vm.download(e, saved) }) { Text("Baixar no destino salvo") }
+                        }
+                        TextButton(onClick = { pendingDownload = e; pickDest.launch(null) }) { Text("Escolher destino") }
+                    }
                 }
             }
         }
@@ -245,13 +270,16 @@ private fun ProfileDialog(initial: FtpProfile?, onDismiss: () -> Unit, onSave: (
     var user by rememberSaveable { mutableStateOf(initial?.user ?: "xbox") }
     var password by rememberSaveable { mutableStateOf("") }
     var base by rememberSaveable { mutableStateOf(initial?.basePath ?: "") }
+    var overwrite by rememberSaveable { mutableStateOf(initial?.overwrite ?: false) }
+    var verify by rememberSaveable { mutableStateOf(initial?.verifyHash ?: false) }
+    var rememberFolder by rememberSaveable { mutableStateOf(initial?.rememberDownloadFolder ?: false) }
     val portNum = port.toIntOrNull()
     val valid = name.isNotBlank() && host.isNotBlank() && portNum != null && portNum in 1..65535
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Novo console" else "Editar console") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Nome") }, singleLine = true)
                 OutlinedTextField(host, { host = it.trim() }, label = { Text("IP do console") }, singleLine = true)
                 OutlinedTextField(port, { port = it }, label = { Text("Porta") }, singleLine = true)
@@ -262,6 +290,18 @@ private fun ProfileDialog(initial: FtpProfile?, onDismiss: () -> Unit, onSave: (
                     singleLine = true, visualTransformation = PasswordVisualTransformation(),
                 )
                 OutlinedTextField(base, { base = it }, label = { Text("Pasta inicial (ex.: /Hdd1)") }, singleLine = true)
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(overwrite, { overwrite = it })
+                    Text("Permitir substituir arquivos")
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(verify, { verify = it })
+                    Text("Preferir verificação SHA-256")
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(rememberFolder, { rememberFolder = it })
+                    Text("Lembrar a pasta de download para este console")
+                }
                 Text("A senha é guardada cifrada no Android Keystore e nunca aparece em logs.", style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -272,6 +312,8 @@ private fun ProfileDialog(initial: FtpProfile?, onDismiss: () -> Unit, onSave: (
                     val p = FtpProfile(
                         id = initial?.id ?: java.util.UUID.randomUUID().toString(),
                         name = name.trim(), host = host, port = portNum ?: 21, user = user, basePath = base.trim(),
+                        overwrite = overwrite, verifyHash = verify, rememberDownloadFolder = rememberFolder,
+                        downloadFolder = initial?.downloadFolder?.takeIf { rememberFolder },
                     )
                     onSave(p, if (password.isEmpty() && initial != null) null else password)
                 },
@@ -344,6 +386,9 @@ fun TransferDialogs(vm: TransferViewModel) {
     val preview by vm.preview.collectAsStateWithLifecycle()
     val details by vm.details.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        vm.confirmPreview()
+    }
     preview?.let { p ->
         val tooSmall = p.freeBytes() >= 0 && p.conflicts() == 0 && p.bytes() > p.freeBytes()
         AlertDialog(
@@ -365,7 +410,18 @@ fun TransferDialogs(vm: TransferViewModel) {
                     items(p.examples()) { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             },
-            confirmButton = { TextButton(enabled = !tooSmall, onClick = vm::confirmPreview) { Text("Adicionar à fila") } },
+            confirmButton = {
+                TextButton(enabled = !tooSmall, onClick = {
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                        !ctx.getSharedPreferences("transfer_settings", 0).getBoolean("notificationsAsked", false)
+                    ) {
+                        ctx.getSharedPreferences("transfer_settings", 0).edit().putBoolean("notificationsAsked", true).apply()
+                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    } else vm.confirmPreview()
+                }) { Text("Adicionar à fila") }
+            },
             dismissButton = { TextButton(onClick = vm::dismissPreview) { Text("Voltar") } },
         )
     }

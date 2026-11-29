@@ -85,6 +85,17 @@ class TransferHub(private val context: Context) {
     private val _notice = MutableStateFlow<String?>(null)
     val notice = _notice.asStateFlow()
     val queue = TransferQueue(null, TransferListener(::changed))
+    private val settings = context.getSharedPreferences("transfer_settings", Context.MODE_PRIVATE)
+    private val _parallelism = MutableStateFlow(settings.getInt("parallelism", 1).coerceIn(1, 4))
+    val parallelism = _parallelism.asStateFlow()
+
+    init { queue.setParallelism(_parallelism.value) }
+
+    fun setParallelism(value: Int) {
+        queue.setParallelism(value)
+        _parallelism.value = value
+        settings.edit().putInt("parallelism", value).apply()
+    }
 
     @Synchronized
     fun load() {

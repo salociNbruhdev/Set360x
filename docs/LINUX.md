@@ -2,7 +2,7 @@
 
 ## Instalar
 
-No diretório que contém o pacote, execute `sudo apt install ./set360x_0.5.0_all.deb`. O APT resolve o Java 17 para a interface gráfica. Abra **Set360x** no menu de aplicativos ou execute `set360x`.
+No diretório que contém o pacote, execute `sudo apt install ./set360x_0.6.0_all.deb`. O APT resolve o Java 17 para a interface gráfica. Abra **Set360x** no menu de aplicativos ou execute `set360x`.
 
 Em **Conteúdo**, os HDs montados pelo Linux aparecem em **HDs conectados**. Se houver uma única biblioteca Xbox encontrada, ela abre sozinha. Escolha **Lista** para ver os arquivos ou **Ícones** para navegar pelos títulos. A galeria usa as miniaturas que vierem nos pacotes, e **Escolher capa** permite associar um PNG ou JPEG.
 
@@ -38,6 +38,6 @@ bash tools/run-jvm-tests.sh
 bash tools/build-deb.sh
 ```
 
-O pacote sai em `dist/set360x_0.5.0_all.deb`. A interface desktop está em `desktop/` e usa os módulos JVM `conversion`, `content`, `ftp` e `transfer`.
+O pacote sai em `dist/set360x_0.6.0_all.deb`. A interface desktop está em `desktop/` e usa os módulos JVM `conversion`, `content`, `ftp` e `transfer`.
 
 Com uma sessão gráfica disponível, execute `bash tools/test-desktop.sh` para validar a interface a partir do pacote extraído. Também funciona com `xvfb-run -a bash tools/test-desktop.sh`. O teste usa arquivos sintéticos e um servidor FTP simulado em loopback.

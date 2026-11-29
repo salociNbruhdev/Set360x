@@ -52,6 +52,7 @@ sealed interface ExtractionUiState {
         val folderName: String,
     ) : ExtractionUiState
     data class GodFinished(val relative: String, val bytes: Long, val warnings: List<String>) : ExtractionUiState
+    data class BatchFinished(val results: List<String>, val completed: Int) : ExtractionUiState
     data class Failed(val message: String) : ExtractionUiState
     data object Cancelled : ExtractionUiState
 }
@@ -76,6 +77,12 @@ class ConverterViewModel(private val app: Application) : AndroidViewModel(app) {
     val folderName: StateFlow<String> = _folderName.asStateFlow()
     private val _state = MutableStateFlow<ExtractionUiState>(ExtractionUiState.Idle)
     val state: StateFlow<ExtractionUiState> = _state.asStateFlow()
+    private val _batch = MutableStateFlow<List<Uri>>(emptyList())
+    val batch = _batch.asStateFlow()
+
+    fun selectBatch(uris: List<Uri>) {
+        if (job?.isActive != true) _batch.value = uris.distinct()
+    }
 
     fun onIsoPicked(uri: Uri) {
         if (_state.value is ExtractionUiState.Running) return
@@ -119,81 +126,119 @@ class ConverterViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun startGod() {
         val iso = _isoUri.value ?: return
-        val tree = _destUri.value ?: return
-        if (job?.isActive == true) return
         val title = _folderName.value.trim().ifEmpty { _isoName.value.orEmpty().substringBeforeLast('.') }
+        runGod(listOf(iso), title)
+    }
+
+    fun startGodBatch() = runGod(_batch.value, null)
+
+    private fun runGod(inputs: List<Uri>, singleTitle: String?) {
+        val tree = _destUri.value ?: return
+        if (job?.isActive == true || inputs.isEmpty() || _state.value == ExtractionUiState.Analyzing) return
         cancelFlag.set(false)
         _state.value = ExtractionUiState.Running("Verificando espaço livre", 0, 0, "")
         job = viewModelScope.launch {
-            val self = coroutineContext[Job]
-            val id = dao.insert(OperationEntity(
-                type = OperationType.ISO_TO_GOD.name, title = title, status = OperationStatus.RUNNING.name,
-                message = null, startedAt = System.currentTimeMillis(), finishedAt = null,
-            ))
-            val listener = object : ProgressListener {
-                private var stage = "Preparando pacote GOD"
-
-                override fun onStage(s: ProgressListener.Stage) {
-                    stage = when (s) {
-                        ProgressListener.Stage.EXTRACTING -> "Gerando partes GOD"
-                        ProgressListener.Stage.VERIFYING -> "Verificando partes e cadeias de hash"
-                        else -> stageLabel(s)
-                    }
-                    _state.value = ExtractionUiState.Running(stage, 0, 0, "")
+            val results = mutableListOf<String>()
+            var completed = 0
+            for ((index, iso) in inputs.withIndex()) {
+                if (cancelFlag.get()) break
+                val title = singleTitle ?: withContext(Dispatchers.IO) {
+                    displayName(iso)?.substringBeforeLast('.') ?: "Jogo ${index + 1}"
                 }
-
-                override fun onProgress(done: Long, total: Long, path: String) {
-                    _state.value = ExtractionUiState.Running(stage, done, total, path)
-                }
-
-                override fun isCancelled(): Boolean = cancelFlag.get() || self?.isActive != true
-            }
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    val dest = DocumentFile.fromTreeUri(app, tree) ?: throw IOException("Destino inacessível.")
-                    openIsoSource(app, iso).use { source ->
-                        val bytes = GodPackage.requiredBytes(source)
-                        val stagingDirectory = (app as X360Application).godStagingDirectory
-                        val stagingFree = StatFs(stagingDirectory.path).availableBytes
-                        val destinationFree = availableSpace(app, tree)
-                        val primary = tree.authority == "com.android.externalstorage.documents" &&
-                            DocumentsContract.getTreeDocumentId(tree).substringBefore(':').equals("primary", true)
-                        val reserve = if (primary) Math.multiplyExact(bytes, 2L) else bytes
-                        if (stagingFree < reserve) throw IOException(
-                            "Espaço interno insuficiente para preparar o GOD. Necessário: ${Formatter.formatFileSize(app, reserve)}.",
-                        )
-                        if (destinationFree in 0 until bytes) throw IOException(
-                            "Espaço insuficiente no destino. Necessário: ${Formatter.formatFileSize(app, bytes)}.",
-                        )
-                        val stage = Files.createTempDirectory(stagingDirectory.toPath(), "set360x-god-").toFile()
-                        try {
-                            val pkg = GodPackage.write(source, stage.toPath(), title, false, listener)
-                            val relative = stage.toPath().relativize(pkg.header()).toString()
-                            copyGodToSaf(FileTreeNode(pkg.header()), FileTreeNode(pkg.data()),
-                                SafContentSink(app, dest), relative, object : CopyProgress {
-                                    override fun onBytes(done: Long, total: Long) {
-                                        _state.value = ExtractionUiState.Running("Copiando e conferindo o GOD", done, total, relative)
-                                    }
-                                    override fun isCancelled() = listener.isCancelled()
-                                })
-                            ExtractionUiState.GodFinished(relative, bytes, pkg.volume().warnings() +
-                                if (destinationFree < 0) listOf("O provedor não informou o espaço livre no destino.") else emptyList())
-                        } finally {
-                            stage.deleteRecursively()
+                val prefix = if (singleTitle == null) "${index + 1}/${inputs.size} · $title · " else ""
+                val outcome = convertGod(iso, tree, title, prefix)
+                if (singleTitle != null) {
+                    _state.value = outcome
+                } else {
+                    val message = when (outcome) {
+                        is ExtractionUiState.GodFinished -> {
+                            completed++
+                            "concluído · ${outcome.relative}"
                         }
+                        is ExtractionUiState.Failed -> outcome.message
+                        else -> "conversão cancelada"
+                    }
+                    results.add("$title · $message")
+                }
+            }
+            if (singleTitle == null) {
+                if (results.size < inputs.size) results.add("${inputs.size - results.size} ISO(s) pendente(s).")
+                _state.value = ExtractionUiState.BatchFinished(results, completed)
+            }
+        }
+    }
+
+    private suspend fun convertGod(iso: Uri, tree: Uri, title: String, prefix: String): ExtractionUiState {
+        val self = kotlinx.coroutines.currentCoroutineContext()[Job]
+        fun progress(stage: String, done: Long = 0, total: Long = 0, path: String = "") {
+            _state.value = ExtractionUiState.Running(prefix + stage, done, total, path)
+        }
+        progress("Verificando espaço livre")
+        val id = dao.insert(OperationEntity(
+            type = OperationType.ISO_TO_GOD.name, title = title, status = OperationStatus.RUNNING.name,
+            message = null, startedAt = System.currentTimeMillis(), finishedAt = null,
+        ))
+        val listener = object : ProgressListener {
+            private var stage = "Preparando pacote GOD"
+
+            override fun onStage(s: ProgressListener.Stage) {
+                stage = when (s) {
+                    ProgressListener.Stage.EXTRACTING -> "Gerando partes GOD"
+                    ProgressListener.Stage.VERIFYING -> "Verificando partes e cadeias de hash"
+                    else -> stageLabel(s)
+                }
+                progress(stage)
+            }
+
+            override fun onProgress(done: Long, total: Long, path: String) = progress(stage, done, total, path)
+
+            override fun isCancelled(): Boolean = cancelFlag.get() || self?.isActive != true
+        }
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                val dest = DocumentFile.fromTreeUri(app, tree) ?: throw IOException("Destino inacessível.")
+                openIsoSource(app, iso).use { source ->
+                    val bytes = GodPackage.requiredBytes(source)
+                    val stagingDirectory = (app as X360Application).godStagingDirectory
+                    val stagingFree = StatFs(stagingDirectory.path).availableBytes
+                    val destinationFree = availableSpace(app, tree)
+                    val primary = tree.authority == "com.android.externalstorage.documents" &&
+                        DocumentsContract.getTreeDocumentId(tree).substringBefore(':').equals("primary", true)
+                    val reserve = if (primary) Math.multiplyExact(bytes, 2L) else bytes
+                    if (stagingFree < reserve) throw IOException(
+                        "Espaço interno insuficiente para preparar o GOD. Necessário: ${Formatter.formatFileSize(app, reserve)}.",
+                    )
+                    if (destinationFree in 0 until bytes) throw IOException(
+                        "Espaço insuficiente no destino. Necessário: ${Formatter.formatFileSize(app, bytes)}.",
+                    )
+                    val stage = Files.createTempDirectory(stagingDirectory.toPath(), "set360x-god-").toFile()
+                    try {
+                        val pkg = GodPackage.write(source, stage.toPath(), title, false, listener)
+                        val relative = stage.toPath().relativize(pkg.header()).toString()
+                        copyGodToSaf(FileTreeNode(pkg.header()), FileTreeNode(pkg.data()),
+                            SafContentSink(app, dest), relative, object : CopyProgress {
+                                override fun onBytes(done: Long, total: Long) {
+                                    progress("Copiando e conferindo o GOD", done, total, relative)
+                                }
+                                override fun isCancelled() = listener.isCancelled()
+                            })
+                        ExtractionUiState.GodFinished(relative, bytes, pkg.volume().warnings() +
+                            if (destinationFree < 0) listOf("O provedor não informou o espaço livre no destino.") else emptyList())
+                    } finally {
+                        stage.deleteRecursively()
                     }
                 }
-                finish(id, OperationStatus.COMPLETED, result.relative)
-                _state.value = result
-            } catch (e: CancellationException) {
-                finish(id, OperationStatus.CANCELLED, "Conversão cancelada.")
-                throw e
-            } catch (e: Exception) {
-                val cancelled = listener.isCancelled()
-                val message = if (cancelled) "Conversão cancelada." else describe(e)
-                finish(id, if (cancelled) OperationStatus.CANCELLED else OperationStatus.FAILED, message)
-                _state.value = if (cancelled) ExtractionUiState.Cancelled else ExtractionUiState.Failed(message)
             }
+            finish(id, OperationStatus.COMPLETED, result.relative)
+            result
+        } catch (e: CancellationException) {
+            finish(id, OperationStatus.CANCELLED, "Conversão cancelada.")
+            throw e
+        } catch (e: Exception) {
+            val cancelled = listener.isCancelled()
+            val message = if (cancelled) "Conversão cancelada." else describe(e)
+            finish(id, if (cancelled) OperationStatus.CANCELLED else OperationStatus.FAILED, message)
+            if (cancelled) ExtractionUiState.Cancelled else ExtractionUiState.Failed(message)
         }
     }
 

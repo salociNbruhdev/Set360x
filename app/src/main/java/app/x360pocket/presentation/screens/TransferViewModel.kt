@@ -13,6 +13,7 @@ import app.x360pocket.hub.FtpProfile
 import app.x360pocket.hub.FtpProfileStore
 import app.x360pocket.hub.TransferLocation
 import app.x360pocket.hub.TransferRequest
+import app.x360pocket.hub.TransferService
 import app.x360pocket.transfer.ConflictPolicy
 import app.x360pocket.transfer.EntryInfo
 import app.x360pocket.transfer.FtpEndpoint
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 data class BrowseState(
     val profile: FtpProfile? = null,
@@ -44,6 +46,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = FtpProfileStore(app)
 
     val jobs = hub.jobs
+    val parallelism = hub.parallelism
+    fun setParallelism(value: Int) = hub.setParallelism(value)
 
     private val _profiles = MutableStateFlow(store.list())
     val profiles: StateFlow<List<FtpProfile>> = _profiles.asStateFlow()
@@ -87,6 +91,47 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
         if (_browse.value.profile?.id == id) closeBrowser()
     }
 
+    fun exportSettings(uri: Uri) = settingsIo {
+        app.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(store.exportSettings(parallelism.value)) }
+            ?: throw IOException("Não foi possível gravar o backup.")
+        "Backup de perfis e preferências salvo."
+    }
+
+    fun importSettings(uri: Uri) = settingsIo {
+        val raw = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+            val buffer = CharArray(4096)
+            val output = StringBuilder()
+            while (true) {
+                val count = reader.read(buffer)
+                if (count < 0) break
+                require(output.length + count <= 512 * 1024) { "Backup maior que 512 KiB." }
+                output.append(buffer, 0, count)
+            }
+            output.toString()
+        } ?: throw IOException("Não foi possível ler o backup.")
+        val (added, limit) = store.importSettings(raw)
+        hub.setParallelism(limit)
+        _profiles.value = store.list()
+        "$added perfil(is) novo(s) e limite de transferências restaurado."
+    }
+
+    private fun settingsIo(work: () -> String) {
+        viewModelScope.launch {
+            _notice.value = try {
+                withContext(Dispatchers.IO) { work() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "Falha no backup de configurações."
+            }
+        }
+    }
+
+    fun savedDownload(): Uri? {
+        val profile = _browse.value.profile ?: return null
+        return if (profile.rememberDownloadFolder) profile.downloadFolder?.let(Uri::parse) else null
+    }
+
     // ---------------- navegação no console ----------------
 
     private fun endpoint(p: FtpProfile) =
@@ -103,6 +148,8 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun open(p: FtpProfile) {
+        _overwrite.value = p.overwrite
+        _hashVerify.value = p.verifyHash
         _browse.value = BrowseState(profile = p)
         load("")
     }
@@ -189,8 +236,9 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
         _preparing.value = true
         viewModelScope.launch {
             try {
+                val background = startTransferService()
                 withContext(Dispatchers.IO) { hub.submit(request) }
-                _notice.value = "Transferência adicionada à fila."
+                if (background) _notice.value = "Transferência adicionada à fila."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -216,6 +264,13 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
         val p = b.profile ?: return
         preview {
             val target = location(destTree, true, writable = true)
+            val savedProfile = store.list().firstOrNull { it.id == p.id }
+            if (savedProfile == p && p.rememberDownloadFolder && p.downloadFolder != destTree.toString()) {
+                val updated = savedProfile.copy(downloadFolder = destTree.toString())
+                store.save(updated, null)
+                _profiles.value = store.list()
+                if (_browse.value.profile?.id == p.id) _browse.value = _browse.value.copy(profile = updated)
+            }
             request("Baixar ${entry.name()} ← ${p.name}", TransferLocation(p.name, profile = p),
                 join(b.path, entry.name()), target, entry.name())
         }
@@ -236,13 +291,27 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun pause(id: Long) = action { hub.queue.pause(id) }
-    fun resume(id: Long) = action { hub.queue.resume(id) }
+    fun resume(id: Long) = action(background = true) { hub.queue.resume(id) }
     fun cancel(id: Long) = action { hub.queue.cancel(id) }
-    fun retryFailed(id: Long) = action { hub.queue.retryFailed(id) }
+    fun retryFailed(id: Long) = action(background = true) { hub.queue.retryFailed(id) }
 
-    private fun action(run: () -> Boolean) {
+    private fun action(background: Boolean = false, run: () -> Boolean) {
         viewModelScope.launch {
+            if (background) startTransferService()
             if (!withContext(Dispatchers.IO) { run() }) _notice.value = "A ação não está disponível para esta transferência."
+        }
+    }
+
+    private fun startTransferService(): Boolean {
+        return try {
+            TransferService.start(app)
+            true
+        } catch (_: IllegalStateException) {
+            _notice.value = "O Android não permitiu iniciar a notificação da transferência."
+            false
+        } catch (_: SecurityException) {
+            _notice.value = "O Android não permitiu iniciar a notificação da transferência."
+            false
         }
     }
 

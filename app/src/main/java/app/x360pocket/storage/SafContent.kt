@@ -13,6 +13,7 @@ class SafTreeNode(private val context: Context, val doc: DocumentFile) : TreeNod
     override fun name(): String = doc.name ?: ""
     override fun isDirectory(): Boolean = doc.isDirectory
     override fun length(): Long = if (doc.isDirectory) -1 else doc.length()
+    override fun revision(): String? = doc.lastModified().takeIf { it > 0 }?.let { "${doc.uri}\n$it\n${doc.length()}" }
     override fun children(): List<TreeNode> =
         doc.listFiles().map { SafTreeNode(context, it) }.sortedBy { it.name().lowercase() }
 

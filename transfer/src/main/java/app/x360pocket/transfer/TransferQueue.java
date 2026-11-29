@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Fila de transferências entre quaisquer dois {@link Endpoint}s. Um trabalho por vez (FIFO), uma thread própria.
+ * Fila de transferências entre endpoints. O padrão é um trabalho por vez, em ordem de chegada.
  *
  * <ul>
  *   <li>Pastas inteiras: o trabalho é expandido em arquivos (planejamento) e as pastas vazias são criadas.</li>
@@ -84,6 +84,9 @@ public final class TransferQueue implements Closeable {
         volatile boolean pauseRequested;
         String current;
         long lastEmitNanos;
+        long sampleNanos;
+        long sampleBytes;
+        long bytesPerSecond;
 
         Job(long id, JobSpec spec) {
             this.id = id;
@@ -96,17 +99,31 @@ public final class TransferQueue implements Closeable {
     private final TransferListener listener;
     private final Map<Long, Job> jobs = new LinkedHashMap<>();
     private final Deque<Job> pending = new ArrayDeque<>();
-    private Job running;
+    private final List<Job> running = new ArrayList<>();
+    private final List<Thread> workers = new ArrayList<>();
+    private int parallelism;
     private volatile boolean closed;
     private long nextId = 1;
-    private final Thread worker;
 
     public TransferQueue(Config cfg, TransferListener listener) {
         this.cfg = cfg == null ? Config.defaults() : cfg;
         this.listener = listener == null ? TransferListener.NONE : listener;
-        worker = new Thread(this::loop, "x360-transfer");
-        worker.setDaemon(true);
-        worker.start();
+        setParallelism(1);
+    }
+
+    public void setParallelism(int limit) {
+        if (limit < 1 || limit > 4) throw new IllegalArgumentException("Use entre 1 e 4 transferências.");
+        synchronized (lock) {
+            if (closed) return;
+            parallelism = limit;
+            while (workers.size() < limit) {
+                Thread worker = new Thread(this::loop, "x360-transfer-" + (workers.size() + 1));
+                worker.setDaemon(true);
+                workers.add(worker);
+                worker.start();
+            }
+            lock.notifyAll();
+        }
     }
 
     // ---------------- API ----------------
@@ -145,18 +162,24 @@ public final class TransferQueue implements Closeable {
             job = jobs.get(id);
             if (job == null || job.state.isTerminal()) return false;
             job.cancelRequested = true;
-            if (job.state == JobState.QUEUED || job.state == JobState.PAUSED) {
+            if ((job.state == JobState.QUEUED || job.state == JobState.PAUSED) && !running.contains(job)) {
                 pending.remove(job);
                 job.state = JobState.CANCELLED;
                 job.message = "Cancelado antes de continuar.";
                 if (job.items != null) {
                     for (Item it : job.items) if (it.state == ItemState.PENDING) it.state = ItemState.CANCELLED;
                 }
-                cleanup = true;
+                if (running.stream().noneMatch(other -> conflicts(job.spec, other.spec))) {
+                    running.add(job);
+                    cleanup = true;
+                }
                 lock.notifyAll();
             }
         }
-        if (cleanup) cleanupParts(job);
+        if (cleanup) {
+            try { cleanupParts(job); }
+            finally { release(job); }
+        }
         emit(job, true);
         return true;
     }
@@ -167,7 +190,7 @@ public final class TransferQueue implements Closeable {
             job = jobs.get(id);
             if (job == null || job.state.isTerminal() || job.state == JobState.PAUSED) return false;
             job.pauseRequested = true;
-            if (job.state == JobState.QUEUED) {
+            if (job.state == JobState.QUEUED && !running.contains(job)) {
                 pending.remove(job);
                 job.state = JobState.PAUSED;
                 job.message = "Pausado.";
@@ -296,7 +319,7 @@ public final class TransferQueue implements Closeable {
     public boolean awaitIdle(long timeoutMs) throws InterruptedException {
         long end = System.currentTimeMillis() + timeoutMs;
         synchronized (lock) {
-            while (!pending.isEmpty() || running != null) {
+            while (!pending.isEmpty() || !running.isEmpty()) {
                 long left = end - System.currentTimeMillis();
                 if (left <= 0) return false;
                 lock.wait(left);
@@ -311,9 +334,10 @@ public final class TransferQueue implements Closeable {
             closed = true;
             lock.notifyAll();
         }
-        worker.interrupt();
+        for (Thread worker : workers) worker.interrupt();
         try {
-            worker.join(3000);
+            long deadline = System.nanoTime() + 3_000_000_000L;
+            for (Thread worker : workers) worker.join(Math.max(1, (deadline - System.nanoTime()) / 1_000_000));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -323,9 +347,9 @@ public final class TransferQueue implements Closeable {
 
     private void loop() {
         while (true) {
-            Job job;
+            Job job = null;
             synchronized (lock) {
-                while (!closed && pending.isEmpty()) {
+                while (!closed && (job = nextCompatible()) == null) {
                     try {
                         lock.wait();
                     } catch (InterruptedException e) {
@@ -333,20 +357,42 @@ public final class TransferQueue implements Closeable {
                     }
                 }
                 if (closed) return;
-                job = pending.pollFirst();
-                running = job;
+                pending.remove(job);
+                running.add(job);
             }
             try {
                 process(job);
             } catch (Throwable t) {
                 failJob(job, "Erro inesperado: " + t);
             } finally {
-                synchronized (lock) {
-                    running = null;
-                    lock.notifyAll();
-                }
+                release(job);
             }
         }
+    }
+
+    private void release(Job job) {
+        synchronized (lock) {
+            running.remove(job);
+            lock.notifyAll();
+        }
+    }
+
+    private Job nextCompatible() {
+        Job first = pending.peekFirst();
+        if (first == null || running.size() >= parallelism) return null;
+        return running.stream().noneMatch(active -> conflicts(first.spec, active.spec)) ? first : null;
+    }
+
+    private static boolean conflicts(JobSpec a, JobSpec b) {
+        return a.src == b.src || overlaps(a.dst, b.dst) || overlaps(a.dst, b.src) || overlaps(a.src, b.dst);
+    }
+
+    private static boolean overlaps(Endpoint a, Endpoint b) {
+        String first = a.concurrencyRoot();
+        String second = b.concurrencyRoot();
+        if (first == null || second == null || first.equals(second)) return true;
+        return first.startsWith(second.endsWith("/") ? second : second + "/")
+                || second.startsWith(first.endsWith("/") ? first : first + "/");
     }
 
     private boolean stop(Job job) {
@@ -355,7 +401,7 @@ public final class TransferQueue implements Closeable {
 
     private void process(Job job) {
         JobSpec s = job.spec;
-        if (job.cancelRequested) {
+        if (stop(job)) {
             finish(job);
             return;
         }
@@ -365,7 +411,10 @@ public final class TransferQueue implements Closeable {
             setState(job, JobState.PLANNING, "Listando a origem...");
             TransferPlanner.Plan plan;
             try {
-                plan = TransferPlanner.plan(s.src, s.srcPath, s.dstPath, () -> stop(job));
+                TransferPlanner.Plan[] result = new TransferPlanner.Plan[1];
+                runWithRetry(job, null, () -> result[0] =
+                        TransferPlanner.plan(s.src, s.srcPath, s.dstPath, () -> stop(job)));
+                plan = result[0];
             } catch (IOException | RuntimeException e) {
                 if (isCancel(e)) {
                     finish(job);
@@ -425,6 +474,8 @@ public final class TransferQueue implements Closeable {
             it.message = null;
             it.errorKind = null;
             job.current = it.rel;
+            job.sampleNanos = 0;
+            job.bytesPerSecond = 0;
         }
         emit(job, true);
         try {
@@ -482,7 +533,7 @@ public final class TransferQueue implements Closeable {
                     emit(job, true);
                 }
                 try {
-                    cfg.sleeper.sleep(cfg.backoffMs * attempt);
+                    cfg.sleeper.sleep(cfg.backoffMs * (1L << Math.min(attempt - 1, 10)));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     throw new TransferException(TransferException.Kind.CANCELLED, "Interrompido.");
@@ -502,6 +553,10 @@ public final class TransferQueue implements Closeable {
 
     private void transferItem(Job job, Item it) throws IOException {
         JobSpec s = job.spec;
+        synchronized (lock) {
+            job.sampleNanos = 0;
+            job.bytesPerSecond = 0;
+        }
         EntryInfo si = s.src.stat(it.srcPath);
         if (si == null) {
             throw new TransferException(TransferException.Kind.NOT_FOUND, "A origem sumiu: " + it.srcPath);
@@ -630,6 +685,15 @@ public final class TransferQueue implements Closeable {
             @Override public void onBytes(long done, long t) {
                 synchronized (lock) {
                     it.done = done;
+                    long now = System.nanoTime();
+                    if (job.sampleNanos == 0) {
+                        job.sampleBytes = done;
+                        job.sampleNanos = now;
+                    } else if (now - job.sampleNanos >= 500_000_000L) {
+                        job.bytesPerSecond = (long) ((done - job.sampleBytes) * 1e9 / (now - job.sampleNanos));
+                        job.sampleBytes = done;
+                        job.sampleNanos = now;
+                    }
                 }
                 emit(job, false);
             }
@@ -812,7 +876,8 @@ public final class TransferQueue implements Closeable {
             }
         }
         return new JobSnapshot(job.id, job.spec.label, job.state, job.message, total, done, skipped, failed,
-                totalBytes, doneBytes, job.current, new ArrayList<>(job.warnings), items);
+                totalBytes, doneBytes, job.current, job.state == JobState.RUNNING && job.current != null
+                        ? job.bytesPerSecond : 0, new ArrayList<>(job.warnings), items);
     }
 
     // ---------------- guardas de fluxo ----------------

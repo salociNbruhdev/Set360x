@@ -59,10 +59,15 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
     val transfer by vm.transfer.collectAsStateWithLifecycle()
     val summary by vm.summary.collectAsStateWithLifecycle()
     val review by vm.importReview.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    val recent by vm.recent.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var onlyDlc by rememberSaveable { mutableStateOf(false) }
     var onlyUpdate by rememberSaveable { mutableStateOf(false) }
     var onlyUnnamed by rememberSaveable { mutableStateOf(false) }
+    var activityFilter by rememberSaveable { mutableStateOf(0) }
+    var sizeFilter by rememberSaveable { mutableStateOf(0) }
+    var kindFilter by rememberSaveable { mutableStateOf<Category?>(null) }
 
     val pickRoot = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) vm.pickRoot(uri)
@@ -80,11 +85,22 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
         if (uri != null) vm.prepareExport(batch, uri)
     }
 
-    val shown = ContentIndex.filter(games, query).filter {
+    val matches = ContentIndex.filter(games, query).filter {
         (!onlyDlc || it.count(Category.DLC) > 0) &&
             (!onlyUpdate || it.count(Category.UPDATE) > 0) &&
-            (!onlyUnnamed || it.name == null)
+            (!onlyUnnamed || it.name == null) &&
+            (activityFilter != 1 || it.titleId in favorites) &&
+            (activityFilter != 2 || it.titleId in recent) &&
+            it.items.any { item ->
+                (kindFilter == null || item.header != null && item.category() == kindFilter) &&
+                    when (sizeFilter) {
+                        1 -> item.totalBytes() in 0L..(1L shl 30)
+                        2 -> item.totalBytes() > (1L shl 30)
+                        else -> true
+                    }
+            }
     }
+    val shown = if (activityFilter == 2) matches.sortedBy { recent.indexOf(it.titleId) } else matches
     val busy = scan is ScanUi.Scanning || transfer != null
 
     ScreenList("Gerenciador de Conteúdo") {
@@ -163,10 +179,27 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
                 )
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = onlyDlc, onClick = { onlyDlc = !onlyDlc }, label = { Text("Com DLC") })
                     FilterChip(selected = onlyUpdate, onClick = { onlyUpdate = !onlyUpdate }, label = { Text("Com atualização") })
                     FilterChip(selected = onlyUnnamed, onClick = { onlyUnnamed = !onlyUnnamed }, label = { Text("Sem nome") })
+                }
+            }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Todos", "Favoritos", "Recentes").forEachIndexed { index, label ->
+                        FilterChip(activityFilter == index, { activityFilter = index }, { Text(label) })
+                    }
+                    listOf("Qualquer tamanho", "Até 1 GiB", "Acima de 1 GiB").forEachIndexed { index, label ->
+                        FilterChip(sizeFilter == index, { sizeFilter = index }, { Text(label) })
+                    }
+                }
+            }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (listOf(null) + Category.entries).forEach { kind ->
+                        FilterChip(kindFilter == kind, { kindFilter = kind }, { Text(kind?.label() ?: "Todos os tipos") })
+                    }
                 }
             }
             if (shown.isEmpty()) {
@@ -192,7 +225,7 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
             items(shown, key = { it.titleId }) { g ->
                 GameCard(g, g.titleId in checkedTitles, { checked ->
                     checkedTitles = if (checked) checkedTitles + g.titleId else checkedTitles - g.titleId
-                }) { onOpenGame(g.titleId) }
+                }) { vm.rememberGame(g.titleId); onOpenGame(g.titleId) }
             }
         } else if (meta == null && scan !is ScanUi.Scanning) {
             item { EmptyState("Nenhuma varredura feita ainda.") }
@@ -257,6 +290,7 @@ private fun GameCard(g: GameEntry, checked: Boolean, onCheck: (Boolean) -> Unit,
 fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val games by vm.games.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
     val transfer by vm.transfer.collectAsStateWithLifecycle()
     val game = games.firstOrNull { it.titleId == titleId }
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -286,9 +320,12 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
                 Text("Title ID ${game.titleId} · nome: ${game.nameSource.label()}", style = MaterialTheme.typography.bodyMedium)
                 Text("Tamanho total: ${Formatter.formatFileSize(ctx, game.totalBytes())}", style = MaterialTheme.typography.bodySmall)
                 game.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onBack) { Text("Voltar") }
                     OutlinedButton(onClick = { nameDraft = game.name ?: ""; naming = true }) { Text("Definir nome") }
+                    OutlinedButton(onClick = { vm.toggleFavorite(titleId) }) {
+                        Text(if (titleId in favorites) "Remover favorito" else "Favoritar")
+                    }
                 }
             }
         }
@@ -366,7 +403,7 @@ private fun ContentExportDialog(vm: ContentViewModel) {
         val tooSmall = planned.free >= 0 && planned.conflicts == 0 && planned.bytes > planned.free
         AlertDialog(
             onDismissRequest = vm::dismissExport,
-            title = { Text("Revisar exportação") },
+            title = { Text("Revisar cópia organizada") },
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item { Text("Origem · ${planned.source}") }
@@ -377,6 +414,13 @@ private fun ContentExportDialog(vm: ContentViewModel) {
                     if (tooSmall) item { Text("Espaço insuficiente.", color = MaterialTheme.colorScheme.error) }
                     item { Text("${planned.conflicts} conflito(s) · os arquivos existentes serão preservados.") }
                     items(planned.examples) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    item { Text("Estrutura por Title ID e tipo") }
+                    items(planned.items.take(30)) { content ->
+                        val header = content.header
+                        Text("${header.titleIdHex()}/${header.contentTypeHex()}/${content.fileName}",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (planned.items.size > 30) item { Text("Mais ${planned.items.size - 30} pacote(s).") }
                 }
             },
             confirmButton = { TextButton(onClick = vm::confirmExport, enabled = !tooSmall) { Text("Exportar") } },

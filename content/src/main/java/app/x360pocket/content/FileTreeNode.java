@@ -25,6 +25,17 @@ public final class FileTreeNode implements TreeNode {
         try { return Files.isDirectory(path) ? -1 : Files.size(path); } catch (IOException e) { return -1; }
     }
 
+    @Override public String revision() {
+        try {
+            var attributes = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            return path.toAbsolutePath().normalize() + "\n" + attributes.fileKey() + "\n"
+                    + attributes.size() + "\n" + attributes.lastModifiedTime();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     @Override public List<TreeNode> children() throws IOException {
         List<TreeNode> out = new ArrayList<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(path)) {

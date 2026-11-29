@@ -95,6 +95,43 @@ public final class TransferSelfTest {
     static Path mk(Path dir, String name) throws IOException { return Files.createDirectories(dir.resolve(name)); }
 
     static {
+        CASES.put("auditoria distingue conteúdo do mesmo tamanho de duplicados reais", dir -> {
+            Path source = mk(dir, "source"), target = mk(dir, "target");
+            put(source, "game.bin", new byte[]{1, 5});
+            put(source, "copy.bin", new byte[]{1, 5});
+            put(target, "game.bin", new byte[]{1, 6});
+            put(target, "extra.bin", new byte[]{2, 3});
+            String result = FileAudit.compare(new LocalEndpoint(source), new LocalEndpoint(target), true, () -> false);
+            check(result.contains("Diferente · game.bin") && result.contains("Falta no destino · copy.bin")
+                    && result.contains("Só no destino · extra.bin"), result);
+            String duplicates = FileAudit.duplicates(new LocalEndpoint(source), () -> false);
+            check(duplicates.contains("1 duplicado(s)") && duplicates.contains("game.bin ↔ copy.bin"), duplicates);
+        });
+
+        CASES.put("fila paralela protege destinos sobrepostos", dir -> {
+            Path a = mk(dir, "a"), b = mk(dir, "b"), c = mk(dir, "c"), d = mk(dir, "d");
+            put(a, "one", new byte[]{1});
+            put(b, "two", new byte[]{2});
+            var firstStarted = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            try (var queue = new TransferQueue(null, state -> {
+                if (!state.label.equals("bloqueado") || state.state != JobState.PLANNING) return;
+                firstStarted.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            })) {
+                queue.setParallelism(2);
+                queue.submit(new JobSpec("bloqueado", new LocalEndpoint(a), "one", new LocalEndpoint(c), "one"));
+                try {
+                    check(firstStarted.await(5, TimeUnit.SECONDS), "primeiro trabalho não iniciou");
+                    long independent = queue.submit(new JobSpec("independente", new LocalEndpoint(b), "two", new LocalEndpoint(d), "two"));
+                    long overlap = queue.submit(new JobSpec("mesmo destino", new LocalEndpoint(b), "two", new LocalEndpoint(c), "two"));
+                    waitFor(() -> queue.snapshot(independent).state == JobState.COMPLETED, "trabalho independente");
+                    check(queue.snapshot(overlap).state == JobState.QUEUED, "destino simultâneo não protegido");
+                } finally { release.countDown(); }
+                check(queue.awaitIdle(5_000) && Files.exists(c.resolve("one")) && Files.exists(c.resolve("two")), "fila não terminou");
+            }
+        });
         CASES.put("arquivo único: bytes idênticos, sem .x360part, SIZE_MATCHED", dir -> {
             Path src = mk(dir, "src"), dst = mk(dir, "dst");
             byte[] d = data(1, (int) (3 * MB + 123));

@@ -75,6 +75,22 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
     private var scanJob: Job? = null
     private var transferJob: Job? = null
     private val titleNames: TitleNames by lazy { TitleNames.builtIn() }
+    private val scanCache = ContentScanner.Cache()
+    private val activityPrefs = app.getSharedPreferences("library_activity", 0)
+    private val _favorites = MutableStateFlow(activityPrefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
+    val favorites = _favorites.asStateFlow()
+    private val _recent = MutableStateFlow(activityPrefs.getString("recent", "").orEmpty().split(',').filter { it.isNotEmpty() })
+    val recent = _recent.asStateFlow()
+
+    fun toggleFavorite(id: String) {
+        _favorites.value = if (id in _favorites.value) _favorites.value - id else _favorites.value + id
+        activityPrefs.edit().putStringSet("favorites", _favorites.value).apply()
+    }
+
+    fun rememberGame(id: String) {
+        _recent.value = (listOf(id) + _recent.value.filter { it != id }).take(30)
+        activityPrefs.edit().putString("recent", _recent.value.joinToString(",")).apply()
+    }
 
     private val _items = MutableStateFlow<List<ContentItem>>(emptyList())
     private val _meta = MutableStateFlow<ScanMeta?>(null)
@@ -156,7 +172,7 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
                 val result = withContext(Dispatchers.IO) {
                     val doc = DocumentFile.fromTreeUri(app, treeUri)
                         ?: throw IOException("A pasta escolhida não está acessível.")
-                    val r = ContentScanner.scan(SafTreeNode(app, doc), listener)
+                    val r = ContentScanner.scan(SafTreeNode(app, doc), listener, scanCache)
                     val metaRow = ScanMetaEntity(
                         rootUri = treeUri.toString(), rootName = r.rootName, scannedAt = System.currentTimeMillis(),
                         filesAnalyzed = r.filesAnalyzed, unexpected = r.unexpected.joinToString("\n"),

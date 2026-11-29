@@ -13,12 +13,21 @@ android {
         applicationId = "app.x360pocket"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
+    }
+
+    val releaseStore = providers.environmentVariable("SET360X_SIGNING_STORE").orNull
+    if (releaseStore != null) signingConfigs.create("distribution") {
+        storeFile = file(releaseStore)
+        storePassword = providers.environmentVariable("SET360X_SIGNING_STORE_PASSWORD").get()
+        keyAlias = providers.environmentVariable("SET360X_SIGNING_KEY_ALIAS").get()
+        keyPassword = providers.environmentVariable("SET360X_SIGNING_KEY_PASSWORD").get()
     }
 
     buildTypes {
         release {
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("distribution")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

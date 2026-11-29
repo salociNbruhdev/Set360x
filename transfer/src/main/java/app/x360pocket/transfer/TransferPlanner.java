@@ -66,6 +66,13 @@ final class TransferPlanner {
             String relDir = stack.pop();
             int depth = depths.pop();
             for (EntryInfo e : src.list(PathUtil.join(srcPath, relDir))) {
+                if (stop.getAsBoolean()) {
+                    throw new TransferException(TransferException.Kind.CANCELLED, "Planejamento interrompido.");
+                }
+                if (plan.items.size() + plan.dirs.size() >= MAX_ITEMS) {
+                    throw new TransferException(TransferException.Kind.PERMANENT,
+                            "Pasta com mais de " + MAX_ITEMS + " entradas; divida a transferência.");
+                }
                 String rel = PathUtil.join(relDir, e.name());
                 try {
                     PathUtil.validateName(e.name());
@@ -85,10 +92,6 @@ final class TransferPlanner {
                 } else {
                     plan.items.add(new PlannedItem(rel, PathUtil.join(srcPath, rel), PathUtil.join(dstPath, rel),
                             e.size(), null, null));
-                }
-                if (plan.items.size() > MAX_ITEMS) {
-                    throw new TransferException(TransferException.Kind.PERMANENT,
-                            "Pasta com mais de " + MAX_ITEMS + " arquivos; divida a transferência.");
                 }
             }
         }

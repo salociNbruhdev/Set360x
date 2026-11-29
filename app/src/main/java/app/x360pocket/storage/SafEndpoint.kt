@@ -26,6 +26,14 @@ class SafEndpoint(
     private val warnings = ArrayList<String>()
 
     override fun label(): String = title
+    override fun concurrencyRoot(): String? {
+        val uri = root.uri
+        if (uri.authority != "com.android.externalstorage.documents") return null
+        val id = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val volume = id.substringBefore(':')
+        val path = id.substringAfter(':', "")
+        return "saf:${volume.lowercase(java.util.Locale.ROOT)}/${path.lowercase(java.util.Locale.ROOT)}".trimEnd('/')
+    }
     override fun usableSpace(): Long = availableSpace(context, root.uri)
 
     private inline fun <T> io(block: () -> T): T = try {

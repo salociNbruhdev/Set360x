@@ -17,6 +17,9 @@ import java.util.List;
 public interface Endpoint extends Closeable {
     String label();
 
+    /** Raiz exclusiva. Um endpoint sem raiz identificável é executado sozinho. */
+    default String concurrencyRoot() { return null; }
+
     /** @return null se não existir */
     EntryInfo stat(String path) throws IOException;
 

@@ -71,6 +71,21 @@ public final class ContentSelfTest {
     }
 
     static {
+        CASES.put("varredura incremental reutiliza cabeçalhos e observa alterações nas partes GOD", dir -> {
+            var root = new FileTreeNode(scenario(dir));
+            var cache = new ContentScanner.Cache();
+            var original = ContentScanner.scan(root, null, cache);
+            var cached = ContentScanner.scan(root, null, cache);
+            check(original.filesAnalyzed == 7 && cached.filesAnalyzed == 0, "cabeçalhos reaproveitados");
+            Files.write(dir.resolve("Content/0000000000000000/4D5307E6/00007000/AAAA0001.data/Data0001"), new byte[700]);
+            Path changed = put(dir, "00000111", "00000002", "pack1", pkg(TID_B, "Nome alterado", 2, 0, 0, 9));
+            Files.setLastModifiedTime(changed, java.nio.file.attribute.FileTime.fromMillis(10_000L));
+            var updated = ContentScanner.scan(root, null, cache);
+            check(updated.filesAnalyzed == 1, "somente o cabeçalho alterado foi relido");
+            check(updated.items.stream().anyMatch(item -> item.totalBytes() - item.sizeBytes == 3700), "partes GOD reavaliadas");
+            check(updated.items.stream().anyMatch(item -> item.header != null && item.header.titleName.equals("Nome alterado")),
+                    "nome alterado foi lido");
+        });
         CASES.put("parser: campos do cabeçalho, textos UTF-16 com acento, versão e SHA-1 do cabeçalho confere", dir -> {
             byte[] b = new StfsPackageBuilder().title(TID_A, "Jogo Ação Épico").display("Pacote de Mapas")
                     .type(0xB0000).versions(0x00000700L, 0x00000100L).body(100, 9).build();

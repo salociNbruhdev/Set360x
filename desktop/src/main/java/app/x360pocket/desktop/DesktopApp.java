@@ -28,7 +28,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 
 public final class DesktopApp {
-    static final String VERSION = "0.5.0";
+    static final String VERSION = "0.6.0";
     final JFrame frame = new JFrame("Set360x");
     final Preferences settings = Preferences.userRoot().node("app/x360pocket/desktop");
     final TransferPanel transfer = new TransferPanel(this);
@@ -68,6 +68,16 @@ public final class DesktopApp {
         tabs.addTab("Conteúdo", DesktopTheme.TabIcon.STACK, new ContentPanel(this).panel);
         tabs.addTab("Arquivos e fila", DesktopTheme.TabIcon.FOLDER, transfer.panel);
         tabs.addTab("Histórico", DesktopTheme.TabIcon.CLOCK, historyPanel());
+        tabs.addTab("Ferramentas", DesktopTheme.TabIcon.FOLDER, new ToolsPanel(this).panel);
+        for (int i = 0; i < tabs.getTabCount(); i++) tabs.setMnemonicAt(i, java.awt.event.KeyEvent.VK_1 + i);
+        JMenuBar menuBar = new JMenuBar();
+        JMenu accessibility = new JMenu("Acessibilidade");
+        accessibility.setMnemonic(java.awt.event.KeyEvent.VK_A);
+        JMenuItem appearance = new JMenuItem("Tamanho do texto e contraste…");
+        appearance.addActionListener(event -> configureAppearance());
+        accessibility.add(appearance);
+        menuBar.add(accessibility);
+        frame.setJMenuBar(menuBar);
 
         JPanel footer = DesktopTheme.card(new BorderLayout(10, 0), DesktopTheme.PANEL, 12);
         footer.setBorder(new EmptyBorder(5, 13, 5, 7));
@@ -144,6 +154,16 @@ public final class DesktopApp {
                     tabs.setSelectedComponent(transfer.panel);
                     transfer.refresh(true);
                 })), new JScrollPane(entries));
+    }
+
+    private void configureAppearance() {
+        var font = new JSpinner(new SpinnerNumberModel(Math.max(13, Math.min(18, settings.getInt("text-size", 13))), 13, 18, 1));
+        var contrast = new JCheckBox("Contraste reforçado", settings.getBoolean("higher-contrast", false));
+        if (JOptionPane.showConfirmDialog(frame, row(new JLabel("Tamanho do texto"), font, contrast),
+                "Acessibilidade", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+        settings.putInt("text-size", (Integer) font.getValue());
+        settings.putBoolean("higher-contrast", contrast.isSelected());
+        JOptionPane.showMessageDialog(frame, "A aparência será atualizada ao reabrir o Set360x.");
     }
 
     void record(String label, String result) {

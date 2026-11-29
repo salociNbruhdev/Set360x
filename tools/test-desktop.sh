@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-package=${1:-dist/set360x_0.5.0_all.deb}
+package=${1:-dist/set360x_0.6.0_all.deb}
 stage=$(mktemp -d "${TMPDIR:-/tmp}/set360x-desktop-test.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 dpkg-deb -x "$package" "$stage/package"

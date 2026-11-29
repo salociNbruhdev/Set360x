@@ -30,10 +30,14 @@ final class ContentPanel {
     private final Preferences names;
     private final Preferences covers;
     private final TitleNames builtIn = TitleNames.builtIn();
+    private final ContentScanner.Cache scanCache = new ContentScanner.Cache();
+    private final Map<String, ImageIcon> imageCache = new java.util.LinkedHashMap<>(256, .75f, true);
     private final JTextField folder = new JTextField();
     private final JTextField search = new JTextField();
     private final JComboBox<String> category = new JComboBox<>(
             new String[]{"Todas", "Jogos", "DLCs", "Atualizações", "Marketplace", "Não identificado"});
+    private final JComboBox<String> sizeFilter = new JComboBox<>(new String[]{"Qualquer tamanho", "Até 1 GiB", "Acima de 1 GiB"});
+    private final JComboBox<String> activityFilter = new JComboBox<>(new String[]{"Todos os títulos", "Favoritos", "Recentes"});
     private final JLabel summary = new JLabel("Escolha a pasta Content ou 0000000000000000.");
     private final Model model = new Model();
     private final JTable table = new JTable(model);
@@ -79,6 +83,9 @@ final class ContentPanel {
                 row(app.pick("Escolher…", folder, JFileChooser.DIRECTORIES_ONLY),
                         primary("Carregar jogos", () -> app.guarded(this::scan))));
         field(controls, 2, "Buscar jogo", search, row(category, viewMode));
+        field(controls, 3, "Filtros", row(sizeFilter, activityFilter), null);
+        sizeFilter.addActionListener(event -> filter());
+        activityFilter.addActionListener(event -> filter());
         viewMode.getAccessibleContext().setAccessibleName("Visualização da biblioteca");
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { filter(); }
@@ -120,6 +127,7 @@ final class ContentPanel {
                 })),
                 button("Escolher capa…", () -> app.guarded(this::chooseCover)),
                 button("Detalhes", () -> app.guarded(this::details)),
+                button("Alternar favorito", () -> app.guarded(this::toggleFavorite)),
                 button("Editar nome", () -> app.guarded(this::rename))));
         actions.add(row(
                 button("Importar pacotes…", () -> app.guarded(this::prepareImport)),
@@ -241,7 +249,7 @@ final class ContentPanel {
                 }
                 @Override public boolean isCancelled() { return task.cancelled(); }
             };
-            var scanned = ContentScanner.scan(base, listener);
+            var scanned = ContentScanner.scan(base, listener, scanCache);
             task.update("Carregando miniaturas…", 0, 0);
             return new Scan(base.path(), scanned, artwork(base.path(), scanned.items, task::cancelled));
         }, scan -> {
@@ -249,7 +257,8 @@ final class ContentPanel {
             scanned = scan.result.items;
             art = scan.art;
             rebuild();
-            summary.setText(games.size() + " títulos · " + scanned.size() + " arquivos"
+            summary.setText(games.size() + " títulos · " + scanned.size() + " arquivos · "
+                    + scan.result.filesAnalyzed + " cabeçalhos lidos"
                     + (Files.isWritable(root) ? "" : " · somente leitura"));
             summary.setToolTipText(root.toString());
         });
@@ -268,14 +277,26 @@ final class ContentPanel {
             String cover = checkedCovers.add(id) ? covers.get(id, "") : "";
             ImageIcon icon = null;
             if (!cover.isEmpty()) {
-                try { icon = GameImages.cover(Path.of(cover)); } catch (IOException | IllegalArgumentException ignored) {}
+                try { icon = cachedImage(Path.of(cover), true); } catch (IOException | IllegalArgumentException ignored) {}
             }
             if (icon == null) {
-                try { icon = GameImages.thumbnail(sourceFile(base, item.path)); } catch (IOException ignored) {}
+                try { icon = cachedImage(sourceFile(base, item.path), false); } catch (IOException ignored) {}
             }
             if (icon != null) result.put(id, icon);
         }
         return result;
+    }
+
+    private ImageIcon cachedImage(Path file, boolean cover) throws IOException {
+        String revision = new FileTreeNode(file).revision();
+        String key = revision == null ? null : cover + "\n" + revision;
+        if (key != null && imageCache.containsKey(key)) return imageCache.get(key);
+        ImageIcon image = cover ? GameImages.cover(file) : GameImages.thumbnail(file);
+        if (key != null) {
+            imageCache.put(key, image);
+            if (imageCache.size() > 256) imageCache.remove(imageCache.keySet().iterator().next());
+        }
+        return image;
     }
 
     private void rebuild() {
@@ -292,11 +313,23 @@ final class ContentPanel {
         List<Row> rows = new ArrayList<>();
         List<GameEntry> visibleGames = new ArrayList<>();
         int filter = category.getSelectedIndex();
-        for (GameEntry game : ContentIndex.filter(games, search.getText())) {
+        var matched = new ArrayList<>(ContentIndex.filter(games, search.getText()));
+        if (activityFilter.getSelectedIndex() == 2) {
+            matched.sort(java.util.Comparator.comparingLong((GameEntry g) ->
+                    app.settings.node("recent-games").getLong(g.titleId, 0)).reversed());
+        }
+        for (GameEntry game : matched) {
+            if (activityFilter.getSelectedIndex() == 1 && !app.settings.node("favorite-games").getBoolean(game.titleId, false)) continue;
+            if (activityFilter.getSelectedIndex() == 2 && app.settings.node("recent-games").getLong(game.titleId, 0) == 0) continue;
             int before = rows.size();
             for (ContentItem item : game.items) {
                 int type = item.header == null ? 5 : item.category().ordinal() + 1;
-                if (filter == 0 || type == filter) rows.add(new Row(game, item));
+                boolean sizeMatches = switch (sizeFilter.getSelectedIndex()) {
+                    case 1 -> item.totalBytes() >= 0 && item.totalBytes() <= (1L << 30);
+                    case 2 -> item.totalBytes() > (1L << 30);
+                    default -> true;
+                };
+                if ((filter == 0 || type == filter) && sizeMatches) rows.add(new Row(game, item));
             }
             if (rows.size() > before) visibleGames.add(game);
         }
@@ -330,6 +363,7 @@ final class ContentPanel {
 
     private void details() {
         Row row = selection().get(0);
+        app.settings.node("recent-games").putLong(row.game.titleId, System.currentTimeMillis());
         ContentItem item = row.item;
         String details = row.game.displayName() + " · " + row.game.titleId + " · " + row.game.nameSource.label()
                 + "\n" + item.path + "\n" + item.totalBytes() + " bytes\n" + item.state;
@@ -340,6 +374,15 @@ final class ContentPanel {
         if (item.duplicateOf != null) details += "\nDuplicado de: " + item.duplicateOf;
         if (!item.notes.isEmpty()) details += "\n" + String.join("\n", item.notes);
         show("Detalhes do conteúdo", details);
+    }
+
+    private void toggleFavorite() {
+        var game = selection().get(0).game;
+        var prefs = app.settings.node("favorite-games");
+        boolean value = !prefs.getBoolean(game.titleId, false);
+        prefs.putBoolean(game.titleId, value);
+        filter();
+        summary.setText(game.displayName() + (value ? " adicionado aos favoritos." : " removido dos favoritos."));
     }
 
     private void rename() throws Exception {
@@ -443,6 +486,9 @@ final class ContentPanel {
             String message = "Origem · " + source + "\nDestino · " + destination
                     + "\n" + review.copies.size() + " pacote(s) · " + review.bytes + " bytes"
                     + "\nEspaço livre · " + review.free + " bytes"
+                    + "\n\nEstrutura por Title ID e tipo\n"
+                    + String.join("\n", review.copies.stream().limit(30).map(copy -> copy.relative).toList())
+                    + (review.copies.size() > 30 ? "\nMais " + (review.copies.size() - 30) + " pacote(s)." : "")
                     + "\n" + review.conflicts.size() + " conflito(s). Os existentes serão preservados."
                     + (review.conflicts.isEmpty() ? "" : "\n" + String.join("\n",
                             review.conflicts.subList(0, Math.min(10, review.conflicts.size()))));

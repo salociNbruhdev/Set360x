@@ -16,12 +16,14 @@ public final class JobSnapshot {
     public final long totalBytes;
     public final long doneBytes;
     public final String currentItem;
+    public final long bytesPerSecond;
+    public final long remainingSeconds;
     public final List<String> warnings;
     public final List<ItemSnapshot> items;
 
     JobSnapshot(long id, String label, JobState state, String message, int totalItems, int doneItems,
                 int skippedItems, int failedItems, long totalBytes, long doneBytes, String currentItem,
-                List<String> warnings, List<ItemSnapshot> items) {
+                long bytesPerSecond, List<String> warnings, List<ItemSnapshot> items) {
         this.id = id;
         this.label = label;
         this.state = state;
@@ -33,6 +35,9 @@ public final class JobSnapshot {
         this.totalBytes = totalBytes;
         this.doneBytes = doneBytes;
         this.currentItem = currentItem;
+        this.bytesPerSecond = bytesPerSecond;
+        this.remainingSeconds = bytesPerSecond > 0 && totalBytes > doneBytes
+                ? 1 + (totalBytes - doneBytes - 1) / bytesPerSecond : -1;
         this.warnings = Collections.unmodifiableList(warnings);
         this.items = Collections.unmodifiableList(items);
     }

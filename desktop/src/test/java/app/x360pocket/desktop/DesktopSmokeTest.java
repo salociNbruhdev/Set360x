@@ -38,13 +38,14 @@ public final class DesktopSmokeTest {
             check(edt(() -> !frame.getIconImages().isEmpty()), "Logo da janela carregada");
             check(edt(() -> java.util.stream.IntStream.range(0, tabs.getTabCount())
                     .mapToObj(tabs::getTitleAt).toList())
-                    .equals(java.util.List.of("Conversor", "FTP", "Conteúdo", "Arquivos e fila", "Histórico")),
+                    .equals(java.util.List.of("Conversor", "FTP", "Conteúdo", "Arquivos e fila", "Histórico", "Ferramentas")),
                     "Abas disponíveis no desktop");
             conversion(temp);
             storage(temp);
             content(temp);
             achievements(temp);
             ftp(temp);
+            tools(temp);
             recoverQueue(temp);
             tab("Histórico");
             check(edt(() -> find(tabs.getSelectedComponent(), JList.class, list -> list.getModel().getSize() >= 5)) != null,
@@ -61,7 +62,7 @@ public final class DesktopSmokeTest {
             check(MountedDrives.parse(java.util.List.of(
                     "36 25 8:16 / /media/neko/Meu\\040HD ro,nosuid - vfat /dev/sdb rw")).get(0)
                     .toString().equals("Meu HD · somente leitura"), "Nome e estado do HD montado");
-            System.out.println("PASSOU  interface Linux: HDs, lista/ícones, capas, conquistas, ISO/XEX, GOD, fila, FTP e histórico");
+            System.out.println("PASSOU  interface Linux: biblioteca, conversão, fila, FTP, ferramentas e histórico");
             System.exit(0);
         } catch (Throwable failure) {
             failure.printStackTrace();
@@ -133,6 +134,21 @@ public final class DesktopSmokeTest {
         click("Ver detalhes");
         await("verificar SHA-256", () -> textContains("HASH_MATCHED"));
         answer("Detalhes da transferência", JOptionPane.OK_OPTION);
+    }
+
+    private static void tools(Path temp) throws Exception {
+        Path source = Files.createDirectory(temp.resolve("auditoria-origem"));
+        Path target = Files.createDirectory(temp.resolve("auditoria-destino"));
+        Files.write(source.resolve("jogo"), new byte[]{1, 2});
+        Files.write(source.resolve("duplicado"), new byte[]{1, 2});
+        Files.write(target.resolve("jogo"), new byte[]{1, 3});
+        tab("Ferramentas");
+        field("Biblioteca ou arquivo", source.toString());
+        field("Pasta de destino", target.toString());
+        click("Conferir pastas por SHA-256");
+        await("achar arquivo diferente de mesmo tamanho", () -> textContains("Diferente · jogo"));
+        click("Encontrar duplicados");
+        await("achar cópia idêntica", () -> textContains("Idêntico por SHA-256 · jogo ↔ duplicado"));
     }
 
     private static void content(Path temp) throws Exception {

@@ -13,6 +13,9 @@ public interface TreeNode {
     /** Tamanho em bytes (arquivos); -1 se desconhecido. */
     long length();
 
+    /** Identidade do nó e revisão. Provedores sem revisão confiável retornam null. */
+    default String revision() { return null; }
+
     List<TreeNode> children() throws IOException;
 
     InputStream open() throws IOException;

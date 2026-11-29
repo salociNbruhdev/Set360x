@@ -2,6 +2,10 @@ package app.x360pocket.presentation.navigation
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -10,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -28,6 +33,7 @@ import app.x360pocket.presentation.screens.GameDetailScreen
 import app.x360pocket.presentation.screens.FilesScreen
 import app.x360pocket.presentation.screens.FtpScreen
 import app.x360pocket.presentation.screens.StorageScreen
+import app.x360pocket.presentation.screens.ToolsScreen
 import app.x360pocket.presentation.screens.TransferViewModel
 import app.x360pocket.presentation.screens.HistoryScreen
 import app.x360pocket.presentation.screens.HomeScreen
@@ -53,12 +59,14 @@ fun X360App() {
     val current = entry?.destination?.route
     val contentVm: ContentViewModel = viewModel()
     val transferVm: TransferViewModel = viewModel()
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
     fun selectedRoute(d: Destination): Boolean =
-        current == d.route || (d == Destination.Files && current != null && (current.startsWith("conteudo") || current == "armazenamento"))
+        current == d.route || (d == Destination.Files && current != null &&
+            (current.startsWith("conteudo") || current in listOf("armazenamento", "ferramentas")))
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            if (!wide) NavigationBar {
                 Destination.entries.forEach { d ->
                     NavigationBarItem(
                         selected = selectedRoute(d),
@@ -70,23 +78,35 @@ fun X360App() {
             }
         },
     ) { padding ->
-        NavHost(nav, startDestination = Destination.Home.route, modifier = Modifier.padding(padding)) {
-            composable(Destination.Home.route) { HomeScreen(onOpen = { nav.goTo(it) }) }
-            composable(Destination.Converter.route) { ConverterScreen() }
-            composable(Destination.Ftp.route) { FtpScreen(transferVm) }
-            composable(Destination.Files.route) { FilesScreen(
-                onOpenContentManager = { nav.navigate("conteudo") },
-                onOpenStorage = { nav.navigate("armazenamento") },
-            )
+        Row(Modifier.padding(padding)) {
+            if (wide) NavigationRail(Modifier.fillMaxHeight()) {
+                Destination.entries.forEach { d ->
+                    NavigationRailItem(selected = selectedRoute(d), onClick = { nav.goTo(d) },
+                        icon = { Icon(painterResource(d.icon), contentDescription = null) },
+                        label = { Text(d.label) })
+                }
             }
-            composable("armazenamento") { StorageScreen(transferVm, onBack = { nav.popBackStack() }) }
-            composable("conteudo") {
-                ContentManagerScreen(contentVm, onOpenGame = { nav.navigate("conteudo/$it") })
+            NavHost(nav, startDestination = Destination.Home.route, modifier = Modifier.weight(1f)) {
+                composable(Destination.Home.route) { HomeScreen(onOpen = { nav.goTo(it) }) }
+                composable(Destination.Converter.route) { ConverterScreen() }
+                composable(Destination.Ftp.route) { FtpScreen(transferVm) }
+                composable(Destination.Files.route) {
+                    FilesScreen(
+                        onOpenContentManager = { nav.navigate("conteudo") },
+                        onOpenStorage = { nav.navigate("armazenamento") },
+                        onOpenTools = { nav.navigate("ferramentas") },
+                    )
+                }
+                composable("ferramentas") { ToolsScreen(onBack = { nav.popBackStack() }) }
+                composable("armazenamento") { StorageScreen(transferVm, onBack = { nav.popBackStack() }) }
+                composable("conteudo") {
+                    ContentManagerScreen(contentVm, onOpenGame = { nav.navigate("conteudo/$it") })
+                }
+                composable("conteudo/{titleId}", arguments = listOf(navArgument("titleId") { type = NavType.StringType })) { e ->
+                    GameDetailScreen(contentVm, e.arguments?.getString("titleId") ?: "", onBack = { nav.popBackStack() })
+                }
+                composable(Destination.History.route) { HistoryScreen(transferVm) }
             }
-            composable("conteudo/{titleId}", arguments = listOf(navArgument("titleId") { type = NavType.StringType })) { e ->
-                GameDetailScreen(contentVm, e.arguments?.getString("titleId") ?: "", onBack = { nav.popBackStack() })
-            }
-            composable(Destination.History.route) { HistoryScreen(transferVm) }
         }
     }
 }

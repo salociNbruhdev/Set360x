@@ -1,6 +1,10 @@
 build/
 dist/
 .gradle/
+.kotlin/
 local.properties
 *.iml
+*.keystore
+*.jks
+*.p12
 .idea/

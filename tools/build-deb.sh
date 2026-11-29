@@ -3,7 +3,7 @@ set -euo pipefail
 umask 022
 cd "$(dirname "$0")/.."
 
-version=0.5.0
+version=0.6.0
 for tool in javac jar dpkg-deb; do
     command -v "$tool" >/dev/null || { printf 'Ferramenta ausente: %s\n' "$tool" >&2; exit 1; }
 done
