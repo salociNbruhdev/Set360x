@@ -164,7 +164,9 @@ public final class GodPackage {
 
     private static void removeTree(Path root) throws IOException {
         try (var paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) {
+                Files.delete(path);
+            }
         }
     }
 

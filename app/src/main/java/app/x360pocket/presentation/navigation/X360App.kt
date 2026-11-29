@@ -1,12 +1,7 @@
 package app.x360pocket.presentation.navigation
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -15,7 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -25,6 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
+import app.x360pocket.R
 import app.x360pocket.presentation.screens.ContentManagerScreen
 import app.x360pocket.presentation.screens.ContentViewModel
 import app.x360pocket.presentation.screens.ConverterScreen
@@ -36,12 +32,12 @@ import app.x360pocket.presentation.screens.TransferViewModel
 import app.x360pocket.presentation.screens.HistoryScreen
 import app.x360pocket.presentation.screens.HomeScreen
 
-enum class Destination(val route: String, val label: String, val icon: ImageVector) {
-    Home("inicio", "Início", Icons.Filled.Home),
-    Converter("conversor", "Conversor", Icons.Filled.SwapHoriz),
-    Ftp("ftp", "FTP", Icons.Filled.Cloud),
-    Files("arquivos", "Arquivos", Icons.Filled.Folder),
-    History("historico", "Histórico", Icons.Filled.History),
+enum class Destination(val route: String, val label: String, @DrawableRes val icon: Int) {
+    Home("inicio", "Início", R.drawable.nav_home),
+    Converter("conversor", "Conversor", R.drawable.nav_swap_horiz),
+    Ftp("ftp", "FTP", R.drawable.nav_cloud),
+    Files("arquivos", "Arquivos", R.drawable.nav_folder),
+    History("historico", "Histórico", R.drawable.nav_history),
 }
 
 private fun NavHostController.goTo(d: Destination) = navigate(d.route) {
@@ -67,7 +63,7 @@ fun X360App() {
                     NavigationBarItem(
                         selected = selectedRoute(d),
                         onClick = { nav.goTo(d) },
-                        icon = { Icon(d.icon, contentDescription = d.label) },
+                        icon = { Icon(painterResource(d.icon), contentDescription = d.label) },
                         label = { Text(d.label) },
                     )
                 }

@@ -8,7 +8,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Um lado de uma transferência (pasta local, SAF, servidor FTP, futuramente FATX/USB). Todos os caminhos são
+ * Um lado de uma transferência (pasta local, SAF ou servidor FTP). Todos os caminhos são
  * relativos à raiz do endpoint, com '/', e todos os erros saem como {@link TransferException}.
  *
  * <p>Um endpoint implementa pelo menos um dos estilos: fluxo ({@link #openRead}/{@link #openWrite}) ou

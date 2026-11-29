@@ -53,7 +53,7 @@ final class TransferPanel {
                 button("Repetir falhas", () -> act(id -> !journal.unlock(id, true) || queue.retryFailed(id))),
                 button("Ver detalhes", this::details)), BorderLayout.SOUTH);
         panel = section("Arquivos e fila de transferências",
-                "Use pastas locais ou mídias montadas pelo Linux. As transferências FTP também aparecem aqui.",
+                "Use pastas locais ou mídias montadas pelo sistema. As transferências FTP também aparecem aqui.",
                 controls, queueView);
     }
 

@@ -2,6 +2,10 @@ package app.x360pocket.desktop;
 
 import app.x360pocket.content.*;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.event.HierarchyEvent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -16,6 +20,7 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.table.AbstractTableModel;
+import javax.swing.border.EmptyBorder;
 
 import static app.x360pocket.desktop.DesktopApp.*;
 
@@ -23,6 +28,7 @@ final class ContentPanel {
     final JPanel panel;
     private final DesktopApp app;
     private final Preferences names;
+    private final Preferences covers;
     private final TitleNames builtIn = TitleNames.builtIn();
     private final JTextField folder = new JTextField();
     private final JTextField search = new JTextField();
@@ -31,21 +37,49 @@ final class ContentPanel {
     private final JLabel summary = new JLabel("Escolha a pasta Content ou 0000000000000000.");
     private final Model model = new Model();
     private final JTable table = new JTable(model);
+    private final DefaultListModel<GameEntry> tiles = new DefaultListModel<>();
+    private final JList<GameEntry> gallery = new JList<>(tiles);
+    private final JComboBox<String> viewMode = new JComboBox<>(new String[]{"Lista", "Ícones"});
+    private final CardLayout views = new CardLayout();
+    private final JPanel collection = new JPanel(views);
+    private final JTabbedPane libraryTabs = new JTabbedPane();
+    private final AchievementsPanel achievements;
+    private final JComboBox<MountedDrives.Drive> drives = new JComboBox<>();
+    private List<MountedDrives.Drive> detected = List.of();
+    private Map<String, ImageIcon> art = new HashMap<>();
+    private final Map<String, ImageIcon> titleIcons = new HashMap<>();
+    private boolean detecting;
     private List<ContentItem> scanned = List.of();
     private List<GameEntry> games = List.of();
     private Path root;
 
     private record Row(GameEntry game, ContentItem item) {}
-    private record Scan(Path root, ContentScanner.ScanResult result) {}
+    private record Scan(Path root, ContentScanner.ScanResult result, Map<String, ImageIcon> art) {}
 
     ContentPanel(DesktopApp app) {
         this.app = app;
         names = app.settings.node("title-names");
+        covers = app.settings.node("cover-files");
+        achievements = new AchievementsPanel(app, app.settings.node("achievement-files"), (id, icon) -> {
+            titleIcons.put(id, icon);
+            gallery.repaint();
+        });
         JPanel controls = form();
-        field(controls, 0, "Pasta de conteúdo", folder,
+        drives.setPrototypeDisplayValue(new MountedDrives.Drive(Path.of("Disco conectado"), true, Path.of("Content")));
+        drives.setRenderer(new DefaultListCellRenderer() {
+            @Override public java.awt.Component getListCellRendererComponent(JList<?> list, Object value,
+                    int index, boolean selected, boolean focus) {
+                putClientProperty("html.disable", true);
+                return super.getListCellRendererComponent(list, value == null ? "Nenhum HD detectado" : value,
+                        index, selected, focus);
+            }
+        });
+        field(controls, 0, "HDs conectados", drives, button("Abrir HD", () -> app.guarded(this::openDrive)));
+        field(controls, 1, "Pasta de conteúdo", folder,
                 row(app.pick("Escolher…", folder, JFileChooser.DIRECTORIES_ONLY),
-                        primary("Varrer", () -> app.guarded(this::scan))));
-        field(controls, 1, "Nome ou Title ID", search, category);
+                        primary("Carregar jogos", () -> app.guarded(this::scan))));
+        field(controls, 2, "Buscar jogo", search, row(category, viewMode));
+        viewMode.getAccessibleContext().setAccessibleName("Visualização da biblioteca");
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { filter(); }
             @Override public void removeUpdate(DocumentEvent event) { filter(); }
@@ -59,13 +93,137 @@ final class ContentPanel {
 
         JPanel library = new JPanel(new BorderLayout(0, 6));
         library.add(summary, BorderLayout.NORTH);
-        library.add(new JScrollPane(table));
-        library.add(row(button("Detalhes", () -> app.guarded(this::details)),
-                button("Editar nome", () -> app.guarded(this::rename)),
+        configureGallery();
+        collection.add(new JScrollPane(table), "Lista");
+        collection.add(new JScrollPane(gallery), "Ícones");
+        viewMode.setSelectedItem(app.settings.get("library-view", "Ícones"));
+        views.show(collection, (String) viewMode.getSelectedItem());
+        viewMode.addActionListener(event -> {
+            String view = (String) viewMode.getSelectedItem();
+            if ("Ícones".equals(view) && table.getSelectedRow() >= 0) {
+                selectTile(model.rows.get(table.getSelectedRow()).game.titleId);
+            } else if ("Lista".equals(view) && gallery.getSelectedValue() != null) {
+                String title = gallery.getSelectedValue().titleId;
+                table.clearSelection();
+                for (int i = 0; i < model.rows.size(); i++) {
+                    if (model.rows.get(i).game.titleId.equals(title)) table.addRowSelectionInterval(i, i);
+                }
+            }
+            app.settings.put("library-view", view);
+            views.show(collection, view);
+        });
+        library.add(collection);
+        JPanel actions = new JPanel(new java.awt.GridLayout(0, 1, 0, 3));
+        actions.add(row(primary("Ver conquistas", () -> app.guarded(() -> {
+                    achievements.select(selection().get(0).game);
+                    libraryTabs.setSelectedComponent(achievements.panel);
+                })),
+                button("Escolher capa…", () -> app.guarded(this::chooseCover)),
+                button("Detalhes", () -> app.guarded(this::details)),
+                button("Editar nome", () -> app.guarded(this::rename))));
+        actions.add(row(
                 button("Importar pacotes…", () -> app.guarded(this::prepareImport)),
-                button("Exportar seleção…", () -> app.guarded(this::export))), BorderLayout.SOUTH);
-        panel = section("Biblioteca de conteúdo", "Organize jogos, DLCs e atualizações a partir dos cabeçalhos STFS.",
-                controls, library);
+                button("Exportar seleção…", () -> app.guarded(this::export))));
+        library.add(actions, BorderLayout.SOUTH);
+        libraryTabs.addTab("Jogos", library);
+        libraryTabs.addTab("Conquistas", achievements.panel);
+        libraryTabs.addChangeListener(event -> {
+            if (libraryTabs.getSelectedComponent() != achievements.panel) return;
+            List<Row> selected = selectedRows();
+            if (!selected.isEmpty()) achievements.select(selected.get(0).game);
+        });
+        panel = section("Minha biblioteca", "Escolha um HD ou uma pasta para explorar seus jogos e conquistas.",
+                controls, libraryTabs);
+        var refresh = new Timer(3000, event -> detectDrives());
+        panel.addHierarchyListener(event -> {
+            if ((event.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) == 0) return;
+            if (panel.isShowing()) { refresh.start(); detectDrives(); }
+            else refresh.stop();
+        });
+    }
+
+    private void detectDrives() {
+        if (detecting || Boolean.getBoolean("set360x.tests.ignoreMountedDrives")) return;
+        detecting = true;
+        new SwingWorker<List<MountedDrives.Drive>, Void>() {
+            @Override protected List<MountedDrives.Drive> doInBackground() throws IOException {
+                return MountedDrives.discover();
+            }
+            @Override protected void done() {
+                detecting = false;
+                try {
+                    var found = get();
+                    if (!found.equals(detected)) {
+                        var selected = drives.getSelectedItem();
+                        detected = found;
+                        drives.setModel(new DefaultComboBoxModel<>(found.toArray(MountedDrives.Drive[]::new)));
+                        if (found.contains(selected)) drives.setSelectedItem(selected);
+                    }
+                    if (panel.isShowing() && !app.busy() && folder.getText().isBlank()) {
+                        var libraries = found.stream().filter(drive -> drive.library() != null).toList();
+                        if (libraries.size() == 1) loadDrive(libraries.get(0));
+                    }
+                } catch (java.util.concurrent.ExecutionException ignored) {
+                    drives.setToolTipText("Não foi possível consultar as unidades do sistema.");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }.execute();
+    }
+
+    private void openDrive() {
+        if (!(drives.getSelectedItem() instanceof MountedDrives.Drive drive)) {
+            throw new IllegalArgumentException("Conecte um HD ou escolha uma pasta.");
+        }
+        loadDrive(drive);
+    }
+
+    private void loadDrive(MountedDrives.Drive drive) {
+        Path selected = drive.library() == null ? drive.mount() : drive.library();
+        folder.setText(selected.toString());
+        scan(selected);
+    }
+
+    private void configureGallery() {
+        gallery.setLayoutOrientation(JList.HORIZONTAL_WRAP);
+        gallery.setVisibleRowCount(-1);
+        gallery.setFixedCellWidth(176);
+        gallery.setFixedCellHeight(152);
+        gallery.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        gallery.setCellRenderer((list, game, index, selected, focus) -> {
+            JPanel card = new JPanel(new BorderLayout(0, 4));
+            card.setBorder(new EmptyBorder(7, 9, 8, 9));
+            card.setBackground(selected ? DesktopTheme.SELECTED : DesktopTheme.INSET);
+            ImageIcon image = art.getOrDefault(game.titleId, titleIcons.get(game.titleId));
+            JLabel picture = image == null ? new JLabel("◈", SwingConstants.CENTER) : new JLabel(image);
+            picture.setFont(picture.getFont().deriveFont(Font.BOLD, 45f));
+            picture.setForeground(DesktopTheme.ACCENT);
+            picture.setOpaque(true);
+            picture.setBackground(DesktopTheme.CONTROL);
+            picture.setPreferredSize(new Dimension(152, 110));
+            card.add(picture);
+            JLabel caption = new JLabel(game.displayName(), SwingConstants.CENTER);
+            caption.putClientProperty("html.disable", true);
+            caption.setForeground(selected ? DesktopTheme.ACCENT : DesktopTheme.TEXT);
+            card.add(caption, BorderLayout.SOUTH);
+            return card;
+        });
+        gallery.addListSelectionListener(event -> {
+            GameEntry selected = gallery.getSelectedValue();
+            gallery.setToolTipText(selected == null ? null : selected.displayName().replace("<", "＜"));
+        });
+    }
+
+    private void chooseCover() {
+        GameEntry selected = selection().get(0).game;
+        Path chosen = app.choose("Escolher capa (PNG ou JPEG)", JFileChooser.FILES_ONLY);
+        if (chosen == null) return;
+        app.<ImageIcon>run("Leitura da capa", false, false, task -> GameImages.cover(chosen), image -> {
+            covers.put(selected.titleId, chosen.toString());
+            art.put(selected.titleId, image);
+            gallery.repaint();
+        });
     }
 
     private void scan() {
@@ -83,15 +241,41 @@ final class ContentPanel {
                 }
                 @Override public boolean isCancelled() { return task.cancelled(); }
             };
-            return new Scan(base.path(), ContentScanner.scan(base, listener));
+            var scanned = ContentScanner.scan(base, listener);
+            task.update("Carregando miniaturas…", 0, 0);
+            return new Scan(base.path(), scanned, artwork(base.path(), scanned.items, task::cancelled));
         }, scan -> {
             root = scan.root;
             scanned = scan.result.items;
+            art = scan.art;
             rebuild();
-            summary.setText(scanned.size() + " item(ns) · " + scan.result.unexpected.size()
-                    + " caminho(s) fora do padrão · " + root);
+            summary.setText(games.size() + " títulos · " + scanned.size() + " arquivos"
+                    + (Files.isWritable(root) ? "" : " · somente leitura"));
             summary.setToolTipText(root.toString());
         });
+    }
+
+    private Map<String, ImageIcon> artwork(Path base, List<ContentItem> items,
+                                           java.util.function.BooleanSupplier cancelled) throws IOException {
+        Map<String, ImageIcon> result = new HashMap<>();
+        var checkedCovers = new java.util.HashSet<String>();
+        var preferred = new ArrayList<>(items);
+        preferred.sort(java.util.Comparator.comparing(item -> item.category() != Category.GAME));
+        for (var item : preferred) {
+            if (cancelled.getAsBoolean()) throw new IOException("Carregamento da biblioteca cancelado.");
+            String id = item.groupTitleId();
+            if (item.header == null || result.containsKey(id)) continue;
+            String cover = checkedCovers.add(id) ? covers.get(id, "") : "";
+            ImageIcon icon = null;
+            if (!cover.isEmpty()) {
+                try { icon = GameImages.cover(Path.of(cover)); } catch (IOException | IllegalArgumentException ignored) {}
+            }
+            if (icon == null) {
+                try { icon = GameImages.thumbnail(sourceFile(base, item.path)); } catch (IOException ignored) {}
+            }
+            if (icon != null) result.put(id, icon);
+        }
+        return result;
     }
 
     private void rebuild() {
@@ -106,19 +290,40 @@ final class ContentPanel {
 
     private void filter() {
         List<Row> rows = new ArrayList<>();
+        List<GameEntry> visibleGames = new ArrayList<>();
         int filter = category.getSelectedIndex();
         for (GameEntry game : ContentIndex.filter(games, search.getText())) {
+            int before = rows.size();
             for (ContentItem item : game.items) {
                 int type = item.header == null ? 5 : item.category().ordinal() + 1;
                 if (filter == 0 || type == filter) rows.add(new Row(game, item));
             }
+            if (rows.size() > before) visibleGames.add(game);
         }
         model.rows = rows;
         model.fireTableDataChanged();
+        GameEntry selected = gallery.getSelectedValue();
+        tiles.clear();
+        tiles.addAll(visibleGames);
+        if (selected != null) selectTile(selected.titleId);
+    }
+
+    private void selectTile(String id) {
+        for (int i = 0; i < tiles.size(); i++) {
+            if (id.equals(tiles.get(i).titleId)) { gallery.setSelectedIndex(i); return; }
+        }
+    }
+
+    private List<Row> selectedRows() {
+        if ("Ícones".equals(viewMode.getSelectedItem())) {
+            GameEntry game = gallery.getSelectedValue();
+            return game == null ? List.of() : model.rows.stream().filter(row -> row.game == game).toList();
+        }
+        return Arrays.stream(table.getSelectedRows()).mapToObj(model.rows::get).toList();
     }
 
     private List<Row> selection() {
-        List<Row> selected = Arrays.stream(table.getSelectedRows()).mapToObj(model.rows::get).toList();
+        List<Row> selected = selectedRows();
         if (selected.isEmpty()) throw new IllegalArgumentException("Selecione pelo menos um item da biblioteca.");
         return selected;
     }
@@ -154,7 +359,7 @@ final class ContentPanel {
 
     private void prepareImport() {
         Path destination = root;
-        if (destination == null) throw new IllegalArgumentException("Faça a varredura da pasta de destino primeiro.");
+        if (destination == null) throw new IllegalArgumentException("Abra um HD ou carregue a pasta de destino primeiro.");
         JFileChooser picker = new JFileChooser();
         picker.setDialogTitle("Escolher pacotes STFS");
         picker.setMultiSelectionEnabled(true);
@@ -314,7 +519,7 @@ final class ContentPanel {
                 case 1 -> row.game.titleId;
                 case 2 -> row.item.header == null ? "Não identificado" : row.item.category().label();
                 case 3 -> row.item.fileName;
-                default -> row.item.state;
+                default -> row.item.state.label();
             };
         }
     }

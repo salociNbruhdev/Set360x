@@ -1,0 +1,9 @@
+SET360X PARA WINDOWS X64
+
+1. Extraia o ZIP inteiro para uma pasta.
+2. Abra a pasta Set360x e execute Set360x.exe.
+
+O Java 17 para Windows esta incluido. Mantenha as pastas app e runtime ao
+lado de Set360x.exe. O aplicativo usa as unidades que o Windows consegue ler.
+
+O Set360x e um projeto independente, sem afiliacao com a Microsoft.

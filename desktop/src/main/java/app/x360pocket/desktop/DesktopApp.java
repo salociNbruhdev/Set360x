@@ -27,7 +27,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 
 public final class DesktopApp {
-    static final String VERSION = "0.2.0";
+    static final String VERSION = "0.4.0";
     final JFrame frame = new JFrame("Set360x");
     final Preferences settings = Preferences.userRoot().node("app/x360pocket/desktop");
     final TransferPanel transfer = new TransferPanel(this);
@@ -66,7 +66,6 @@ public final class DesktopApp {
         tabs.addTab("FTP", DesktopTheme.TabIcon.NETWORK, new FtpPanel(this).panel);
         tabs.addTab("Conteúdo", DesktopTheme.TabIcon.STACK, new ContentPanel(this).panel);
         tabs.addTab("Arquivos e fila", DesktopTheme.TabIcon.FOLDER, transfer.panel);
-        tabs.addTab("FATX", DesktopTheme.TabIcon.DISC, new FatxPanel(this).panel);
         tabs.addTab("Histórico", DesktopTheme.TabIcon.CLOCK, historyPanel());
 
         JPanel footer = DesktopTheme.card(new BorderLayout(10, 0), DesktopTheme.PANEL, 12);
@@ -230,6 +229,8 @@ public final class DesktopApp {
             error(message(e));
         }
     }
+
+    boolean busy() { return job != null; }
 
     @FunctionalInterface interface Checked { void run() throws Exception; }
 

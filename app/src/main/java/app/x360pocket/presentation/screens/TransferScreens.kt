@@ -154,7 +154,7 @@ fun FtpScreen(vm: TransferViewModel) {
     ScreenList("FTP") {
         item {
             Text(
-                "FTP comum não é criptografado: use só em rede local confiável. Funcionalidade escrita mas ainda não compilada nem testada em console real.",
+                "Use uma rede local confiável. O FTP transmite a senha e os arquivos sem criptografia.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -301,7 +301,7 @@ fun StorageScreen(vm: TransferViewModel, onBack: () -> Unit) {
         item { OutlinedButton(onClick = onBack) { Text("Voltar") } }
         item {
             Text(
-                "Copia arquivos e pastas inteiras entre o armazenamento interno, cartão SD e USB visível ao Android, usando o seletor do sistema. Escrito mas ainda não compilado nem testado em aparelho. Gravação não retoma: um parcial recomeça do início.",
+                "Escolha as pastas no seletor do Android. Cópias interrompidas com destino local recomeçam do início.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

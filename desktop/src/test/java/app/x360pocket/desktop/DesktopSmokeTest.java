@@ -12,6 +12,7 @@ import java.awt.Window;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -35,10 +36,14 @@ public final class DesktopSmokeTest {
             if (args.length > 1 && !args[1].isBlank()) previews = Files.createDirectories(Path.of(args[1]));
             launch();
             check(edt(() -> !frame.getIconImages().isEmpty()), "Logo da janela carregada");
+            check(edt(() -> java.util.stream.IntStream.range(0, tabs.getTabCount())
+                    .mapToObj(tabs::getTitleAt).toList())
+                    .equals(java.util.List.of("Conversor", "FTP", "Conteúdo", "Arquivos e fila", "Histórico")),
+                    "Abas disponíveis no desktop");
             conversion(temp);
             storage(temp);
             content(temp);
-            fatx(temp);
+            achievements(temp);
             ftp(temp);
             recoverQueue(temp);
             tab("Histórico");
@@ -53,7 +58,10 @@ public final class DesktopSmokeTest {
                 check(password.getPassword().length == 0, "A senha não deve ser persistida");
             });
             close();
-            System.out.println("PASSOU  interface Linux: ISO/XEX, pacote GOD, importação/exportação, FATX, fila restaurada, FTP e histórico");
+            check(MountedDrives.parse(java.util.List.of(
+                    "36 25 8:16 / /media/neko/Meu\\040HD ro,nosuid - vfat /dev/sdb rw")).get(0)
+                    .toString().equals("Meu HD · somente leitura"), "Nome e estado do HD montado");
+            System.out.println("PASSOU  interface Linux: HDs, lista/ícones, capas, conquistas, ISO/XEX, GOD, fila, FTP e histórico");
             System.exit(0);
         } catch (Throwable failure) {
             failure.printStackTrace();
@@ -86,10 +94,10 @@ public final class DesktopSmokeTest {
                 .putInt(44, 0x98765432).put(48, (byte) 2).put(50, (byte) 1).put(51, (byte) 1).array();
         Path iso = Files.write(temp.resolve("teste.iso"), XdvdfsImageBuilder.singleFile("default.xex", xex));
         tab("Conversor");
+        capture("conversor");
         field("Imagem ISO", iso.toString());
         click("Analisar ISO");
         await("analisar ISO", () -> textContains("default.xex: encontrado"));
-        capture("conversor");
         Path extracted = temp.resolve("extraído");
         field("Pasta de saída", extracted.toString());
         click("Extrair para pasta XEX");
@@ -126,12 +134,13 @@ public final class DesktopSmokeTest {
         Path folder = Files.createDirectories(root.resolve("1234abcd/00000002"));
         Path file = Files.write(folder.resolve("dlc"), new StfsPackageBuilder().title(0x1234ABCD, "Jogo teste").build());
         tab("Conteúdo");
+        listMode("Lista");
         field("Pasta de conteúdo", root.toString());
-        click("Varrer");
+        click("Carregar jogos");
         await("varrer pacote", () -> table().getRowCount() == 1);
-        field("Nome ou Title ID", "inexistente");
+        field("Buscar jogo", "inexistente");
         await("filtrar conteúdo", () -> table().getRowCount() == 0);
-        field("Nome ou Title ID", "1234abcd");
+        field("Buscar jogo", "1234abcd");
         await("buscar Title ID", () -> table().getRowCount() == 1);
         check(edt(() -> table().getValueAt(0, 2)).equals("DLCs"), "Categoria do pacote");
         capture("conteudo");
@@ -157,7 +166,7 @@ public final class DesktopSmokeTest {
 
         Path relativeGod = Path.of("98765432/00007000/55667788");
         Path header = temp.resolve("god").resolve(relativeGod);
-        field("Nome ou Title ID", "98765432");
+        field("Buscar jogo", "98765432");
         click("Importar pacotes…");
         choose("Escolher pacotes STFS", header, true);
         answer("Importar 1 pacote(s)", JOptionPane.OK_OPTION);
@@ -175,43 +184,80 @@ public final class DesktopSmokeTest {
                 exportedGod.resolveSibling("55667788.data/Data0000")) == -1, "Dados GOD preservados");
     }
 
-    private static void fatx(Path temp) throws Exception {
-        int start = 0x2000;
-        byte[] disk = new byte[0x4000];
-        var volume = ByteBuffer.wrap(disk).putInt(0, 0x58544146).putInt(8, 1).putInt(12, 1);
-        volume.putShort(0x1002, (short) -1).putShort(0x1004, (short) -1)
-                .putShort(0x1006, (short) 4).putShort(0x1008, (short) -1);
-        Arrays.fill(disk, start, start + 1024, (byte) -1);
-        writeFatxEntry(volume, start, "Content", 0x10, 2, 0);
-        writeFatxEntry(volume, start + 512, "jogo", 0, 3, 515);
-        byte[] payload = new byte[515];
-        Arrays.fill(payload, (byte) 42);
-        System.arraycopy(payload, 0, disk, start + 1024, payload.length);
-        Path image = Files.write(temp.resolve("particao.fatx"), disk);
-        Path destination = Files.createDirectory(temp.resolve("fatx-export"));
-        tab("FATX");
-        field("Dispositivo ou imagem", image.toString());
-        click("Detectar FATX");
-        await("detectar partição FATX", () -> find(tabs.getSelectedComponent(),
-                JComboBox.class, box -> box.getItemCount() == 1) != null);
-        click("Abrir volume");
-        await("ler raiz FATX", () -> list().getModel().getSize() == 1);
-        edt(() -> list().setSelectedIndex(0));
-        click("Abrir pasta");
-        await("navegar em FATX", () -> list().getModel().getElementAt(0).toString().startsWith("jogo"));
-        edt(() -> list().setSelectedIndex(0));
-        click("Exportar seleção…");
-        choose("Exportar para pasta local", destination, false);
-        answer("Exportação FATX", JOptionPane.OK_OPTION);
-        check(Arrays.equals(payload, Files.readAllBytes(destination.resolve("jogo"))), "Exportação FATX entre clusters");
-        check(Arrays.equals(disk, Files.readAllBytes(image)), "Imagem FATX preservada");
+    private static void achievements(Path temp) throws Exception {
+        listMode("Ícones");
+        var browser = edt(() -> find(tabs.getSelectedComponent(), JList.class, JList::isShowing));
+        check(browser != null && edt(() -> browser.getModel().getSize()) == 1, "Jogo na galeria");
+        edt(() -> browser.setSelectedIndex(0));
+        var image = new BufferedImage(30, 30, BufferedImage.TYPE_INT_ARGB);
+        var brush = image.createGraphics();
+        brush.setColor(java.awt.Color.GREEN);
+        brush.fillRect(0, 0, 30, 30);
+        brush.dispose();
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+        Path cover = Files.write(temp.resolve("capa.png"), png.toByteArray());
+        click("Escolher capa…");
+        choose("Escolher capa (PNG ou JPEG)", cover, false);
+        await("carregar capa", () -> iconRenderer(browser, 0));
+        capture("galeria");
+
+        byte[] strings = spaStrings("Primeira conquista", "Complete o desafio.");
+        var achievement = ByteBuffer.allocate(50).putInt(0, 0x58414348).putInt(4, 1)
+                .putShort(12, (short) 1).putShort(14, (short) 7).putShort(16, (short) 1)
+                .putShort(18, (short) 2).putInt(22, 5).putShort(26, (short) 25).array();
+        var builder = ByteBuffer.allocate(24 + 3 * 18 + achievement.length + strings.length + png.size());
+        builder.putInt(0x58444246).putInt(0x10000).putInt(3).putInt(3).putInt(0).putInt(0);
+        builder.putShort((short) 1).putLong(0x58414348).putInt(0).putInt(achievement.length);
+        builder.putShort((short) 3).putLong(9).putInt(achievement.length).putInt(strings.length);
+        builder.putShort((short) 2).putLong(5).putInt(achievement.length + strings.length).putInt(png.size());
+        builder.put(achievement).put(strings).put(png.toByteArray());
+        Path spa = Files.write(temp.resolve("conquistas.spa"), builder.array());
+        click("Ver conquistas");
+        click("Abrir conquistas…");
+        choose("Abrir arquivo de conquistas (.spa ou .gpd)", spa, false);
+        await("listar conquista e ícone", () -> {
+            var list = find(tabs.getSelectedComponent(), JList.class, JList::isShowing);
+            var summary = find(tabs.getSelectedComponent(), JLabel.class, label -> label.getText().startsWith("1 conquista · 25 G"));
+            return summary != null && list.getModel().getSize() == 1 && iconRenderer(list, 0);
+        });
+        var words = "Bloqueada\0Descrição pronta\0Ainda não completada\0".getBytes(StandardCharsets.UTF_16BE);
+        var gpd = ByteBuffer.allocate(24 + 18 + 28 + words.length);
+        gpd.putInt(0x58444246).putInt(0x10000).putInt(1).putInt(1).putInt(0).putInt(0);
+        gpd.putShort((short) 1).putLong(7).putInt(0).putInt(28 + words.length);
+        gpd.putInt(28).putInt(7).putInt(5).putInt(25).putInt(0).putLong(0).put(words);
+        var profile = XboxGameData.read(Files.write(temp.resolve("98765432.gpd"), gpd.array()), "98765432");
+        check(!profile.catalog() && !profile.achievements().get(0).unlocked()
+                && profile.achievements().get(0).description().equals("Ainda não completada"), "Perfil GPD e estado da conquista");
+        capture("conquistas");
     }
 
-    private static void writeFatxEntry(ByteBuffer disk, int offset, String name, int attributes, int cluster, int size) {
-        byte[] bytes = name.getBytes(StandardCharsets.US_ASCII);
-        disk.put(offset, (byte) bytes.length).put(offset + 1, (byte) attributes);
-        System.arraycopy(bytes, 0, disk.array(), offset + 2, bytes.length);
-        disk.putInt(offset + 0x2C, cluster).putInt(offset + 0x30, size);
+    private static byte[] spaStrings(String... values) {
+        int size = 14;
+        var data = new java.util.ArrayList<byte[]>();
+        for (String value : values) {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            size += 4 + bytes.length;
+            data.add(bytes);
+        }
+        var buffer = ByteBuffer.allocate(size).putInt(0x58535452).putInt(1).putInt(size).putShort((short) values.length);
+        int id = 1;
+        for (byte[] bytes : data) buffer.putShort((short) id++).putShort((short) bytes.length).put(bytes);
+        return buffer.array();
+    }
+
+    private static <T> boolean iconRenderer(JList<T> list, int index) {
+        var cell = list.getCellRenderer().getListCellRendererComponent(list, list.getModel().getElementAt(index),
+                index, false, false);
+        return find(cell, JLabel.class, label -> label.getIcon() != null) != null;
+    }
+
+    private static void listMode(String mode) throws Exception {
+        edt(() -> {
+            var choice = find(tabs.getSelectedComponent(), JComboBox.class,
+                    box -> "Visualização da biblioteca".equals(box.getAccessibleContext().getAccessibleName()));
+            choice.setSelectedItem(mode);
+        });
     }
 
     private static void recoverQueue(Path temp) throws Exception {

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-package=${1:-dist/set360x_0.2.0_all.deb}
+package=${1:-dist/set360x_0.4.0_all.deb}
 stage=$(mktemp -d "${TMPDIR:-/tmp}/set360x-desktop-test.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 dpkg-deb -x "$package" "$stage/package"
@@ -16,6 +16,6 @@ javac --release 17 -encoding UTF-8 -cp "$jar" -d "$stage/test-classes" \
     ftp/src/test/java/app/x360pocket/ftp/FakeFtpServer.java \
     desktop/src/test/java/app/x360pocket/desktop/DesktopSmokeTest.java
 
-java -Djava.util.prefs.userRoot="$stage/preferences" \
+java -Djava.util.prefs.userRoot="$stage/preferences" -Dset360x.tests.ignoreMountedDrives=true \
     -cp "$jar:$stage/test-classes:content/src/test/resources" \
     app.x360pocket.desktop.DesktopSmokeTest "$stage/fixtures" "${SET360X_PREVIEW_DIR:-}"

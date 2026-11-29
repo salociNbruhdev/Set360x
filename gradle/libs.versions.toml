@@ -1,5 +1,3 @@
-# ATENCAO: versoes NAO foram verificadas contra o Maven/Google neste ambiente (sem rede).
-# Ao abrir no Android Studio, atualize para as versoes estaveis atuais se necessario.
 [versions]
 agp = "8.7.3"
 kotlin = "2.0.21"
@@ -14,12 +12,13 @@ junit = "4.13.2"
 documentfile = "1.0.1"
 
 [libraries]
+# AGP 8.7 fails to dex Java module classes with the 2.1.x series (b/362339872).
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs_nio", version = "2.0.4" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
-compose-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }

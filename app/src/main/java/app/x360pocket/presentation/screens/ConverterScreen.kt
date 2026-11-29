@@ -47,8 +47,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
         item {
             FeatureCard(
                 "ISO → Pasta do jogo (XEX)",
-                "Extrai a ISO preservando pastas e o default.xex. Leitor testado só com imagens sintéticas " +
-                    "(JVM); o app Android ainda não foi compilado nem testado em aparelho ou com ISO real.",
+                "Extrai a ISO preservando as pastas e o arquivo default.xex.",
                 FeatureStatus.PARTIAL,
             )
         }
@@ -122,7 +121,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
         item {
             FeatureCard(
                 "ISO → GOD",
-                "Existe o núcleo que gera as partes de dados (Data0000…) com hashes, testado só na JVM. Ainda NÃO gera o cabeçalho CON nem identifica o jogo, então não produz um pacote que o console reconheça. Sem botão por enquanto.",
+                "A conversão para Games on Demand está disponível na versão desktop.",
                 FeatureStatus.PARTIAL,
             )
         }

@@ -1,5 +1,3 @@
-# Compilação em nuvem (GitHub Actions) — permite gerar o APK sem computador.
-# ATENÇÃO: este workflow NÃO foi executado ainda; versões podem precisar de ajuste.
 name: Android CI
 on:
   push:
@@ -14,15 +12,15 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-      - name: Testes dos módulos JVM (conversion, ftp, content e transfer)
-        run: gradle --no-daemon :conversion:selfTest :ftp:selfTest :content:selfTest :transfer:selfTest
-      - name: Testes unitários do app
-        run: gradle --no-daemon :app:testDebugUnitTest
-      - name: Gerar APK debug
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Instalar SDK 35
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+      - name: Testar módulos e gerar o APK
+        run: >
+          bash gradlew --no-daemon
+          :conversion:selfTest :ftp:selfTest :content:selfTest :transfer:selfTest
+          :app:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: x360-pocket-tools-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: set360x-android-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

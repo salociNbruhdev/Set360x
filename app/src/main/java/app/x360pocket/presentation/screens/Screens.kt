@@ -25,24 +25,18 @@ import java.util.Date
 @Composable
 fun HomeScreen(onOpen: (Destination) -> Unit, vm: HistoryViewModel = viewModel()) {
     val ops by vm.operations.collectAsStateWithLifecycle()
-    ScreenList("X360 Pocket Tools") {
+    ScreenList("Set360x") {
         item { Text("Acesso rápido", style = MaterialTheme.typography.titleMedium) }
         item {
             FeatureCard(
-                "Conversor", "ISO → pasta do jogo (XEX) em teste; ISO → GOD ainda não.",
+                "Conversor", "Analisa a ISO e extrai os arquivos do jogo para uma pasta XEX.",
                 FeatureStatus.PARTIAL, onClick = { onOpen(Destination.Converter) },
             )
         }
         item {
             FeatureCard(
-                "FTP", "Perfis, navegação, envio/download de pastas e fila com pausa/retomada. Núcleo testado na JVM; app não compilado; sem teste em console.",
+                "FTP", "Salva perfis, navega pelas pastas do console e enfileira envios e downloads.",
                 FeatureStatus.PARTIAL, onClick = { onOpen(Destination.Ftp) },
-            )
-        }
-        item {
-            FeatureCard(
-                "Dispositivos USB / FATX", "Leitura de HDs e pendrives do Xbox 360.",
-                FeatureStatus.NOT_IMPLEMENTED, onClick = { onOpen(Destination.Files) },
             )
         }
         item { Text("Última operação", style = MaterialTheme.typography.titleMedium) }
@@ -66,7 +60,7 @@ fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit) {
         item {
             FeatureCard(
                 "Gerenciador de Conteúdo",
-                "Varre Content/0000000000000000, identifica jogos, DLCs, atualizações e outros pacotes pelos metadados STFS, e copia pacotes com verificação SHA-256. Testado só na JVM; o app Android não foi compilado.",
+                "Identifica jogos, DLCs e atualizações pelos metadados STFS e copia pacotes com verificação SHA-256.",
                 FeatureStatus.PARTIAL,
                 onClick = onOpenContentManager,
             )
@@ -74,16 +68,9 @@ fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit) {
         item {
             FeatureCard(
                 "Armazenamento do celular",
-                "Copia arquivos e pastas inteiras entre interno, cartão SD e USB visível ao Android (seletor do sistema), pela fila de transferências. Escrito, não compilado nem testado em aparelho.",
+                "Enfileira cópias de arquivos e pastas entre o armazenamento interno, cartões SD e mídias reconhecidas pelo Android.",
                 FeatureStatus.PARTIAL,
                 onClick = onOpenStorage,
-            )
-        }
-        item {
-            FeatureCard(
-                "USB / FATX",
-                "Existe apenas o parser do superbloco FATX/XTAF (testes escritos, ainda não executados). Sem acesso ao dispositivo.",
-                FeatureStatus.PARTIAL,
             )
         }
     }

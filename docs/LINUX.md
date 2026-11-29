@@ -2,7 +2,11 @@
 
 ## Instalar
 
-No diretório que contém o pacote, execute `sudo apt install ./set360x_0.2.0_all.deb`. O APT resolve o Java 17 para a interface gráfica. Abra **Set360x** no menu de aplicativos ou execute `set360x`.
+No diretório que contém o pacote, execute `sudo apt install ./set360x_0.4.0_all.deb`. O APT resolve o Java 17 para a interface gráfica. Abra **Set360x** no menu de aplicativos ou execute `set360x`.
+
+Em **Conteúdo**, os HDs montados pelo Linux aparecem em **HDs conectados**. Se houver uma única biblioteca Xbox encontrada, ela abre sozinha. Escolha **Lista** para ver os arquivos ou **Ícones** para navegar pelos títulos. A galeria usa as miniaturas que vierem nos pacotes, e **Escolher capa** permite associar um PNG ou JPEG.
+
+Selecione um título e clique em **Ver conquistas**. Abra um arquivo `.spa` do jogo para ler seu catálogo ou o arquivo `TITLEID.gpd` de um perfil para ver as conquistas registradas e seu estado. Os ícones aparecem quando estiverem disponíveis no arquivo. As capas e os arquivos escolhidos são referenciados pelo caminho onde estão salvos.
 
 ## Validar em hardware
 
@@ -19,14 +23,11 @@ Use uma pasta temporária para as saídas e uma mídia de teste. O app opera sob
 | Conteúdo | Varrer uma pasta `Content/0000000000000000`, buscar um Title ID e filtrar DLCs | Os itens são agrupados pelo Title ID e o app mostra o estado de cada pacote. |
 | Conteúdo | Exportar e importar um DLC e um pacote GOD | O app confere SHA-256 após a cópia e preserva arquivos existentes. Para GOD, selecione o cabeçalho com a pasta `.data` ao lado. |
 | Arquivos e fila | Pausar uma cópia, fechar o app e reabrir | A transferência aparece pausada. **Retomar** reaproveita o parcial quando possível. Em FTP, informe a senha novamente. |
-| FATX | Conectar um HD de Xbox 360 ou selecionar uma imagem de teste | Informe o caminho do dispositivo, detecte e abra o volume e exporte um arquivo ou pasta. Compare com uma cópia conhecida. |
 | Histórico | Fechar o app e abrir de novo | O histórico recente permanece e os perfis FTP podem ser reutilizados após digitar a senha. |
 
 O GOD segue o layout LIVE/SVOD do [iso2god-rs](https://github.com/iliazeus/iso2god-rs/blob/master/src/god/con_header.rs). A validação automatizada usa uma ISO sintética. O reconhecimento e a execução dependem da validação no Xbox 360.
 
 O FTP usa modo passivo e envia credenciais em texto claro na rede local. A fila recupera trabalhos pendentes e com falhas como pausados. Trabalhos ativos precisam ser pausados antes de fechar. A senha fica em memória. A retomada FTP depende dos comandos aceitos pelo dashboard.
-
-FATX abre dispositivos com permissão de leitura e imagens de partição. Detecta a partição de dados do HDD retail, a de compatibilidade do Xbox e a de unidade de memória nos offsets descritos pelo [Free60](https://github.com/gligli/Free60-Wiki/blob/MoreFixes/FATX.md#partition-locations). A exportação grava na pasta local escolhida. Use uma imagem de teste antes de experimentar com um disco real. Contêineres USB fragmentados em arquivos `DataXXXX` ficam fora desse fluxo.
 
 ## Compilar no Linux
 
@@ -37,6 +38,6 @@ bash tools/run-jvm-tests.sh
 bash tools/build-deb.sh
 ```
 
-O pacote sai em `dist/set360x_0.2.0_all.deb`. A interface desktop está em `desktop/` e usa os módulos JVM `conversion`, `content`, `ftp` e `transfer`.
+O pacote sai em `dist/set360x_0.4.0_all.deb`. A interface desktop está em `desktop/` e usa os módulos JVM `conversion`, `content`, `ftp` e `transfer`.
 
 Com uma sessão gráfica disponível, execute `bash tools/test-desktop.sh` para validar a interface a partir do pacote extraído. Também funciona com `xvfb-run -a bash tools/test-desktop.sh`. O teste usa arquivos sintéticos e um servidor FTP simulado em loopback.
