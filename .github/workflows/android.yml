@@ -13,7 +13,19 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Instalar SDK 35
-        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+        run: |
+          sdk="$RUNNER_TEMP/set360x-android-sdk"
+          mkdir -p "$sdk/platforms" "$sdk/build-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/platform-35.zip" \
+            https://dl.google.com/android/repository/platform-35_r02.zip
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/build-tools-34.zip" \
+            https://dl.google.com/android/repository/build-tools_r34-linux.zip
+          unzip -q "$RUNNER_TEMP/platform-35.zip" -d "$sdk/platforms"
+          unzip -q "$RUNNER_TEMP/build-tools-34.zip" -d "$sdk/build-tools"
+          mv "$sdk/build-tools/android-14" "$sdk/build-tools/34.0.0"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
       - name: Testar módulos e gerar o APK
         run: >
           bash gradlew --no-daemon
