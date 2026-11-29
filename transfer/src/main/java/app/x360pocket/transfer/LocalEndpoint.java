@@ -112,6 +112,8 @@ public final class LocalEndpoint implements Endpoint {
         }
     }
 
+    @Override public long usableSpace() throws IOException { return Files.getFileStore(root).getUsableSpace(); }
+
     @Override public boolean supportsResume() { return true; }
 
     @Override public boolean canPull() { return true; }

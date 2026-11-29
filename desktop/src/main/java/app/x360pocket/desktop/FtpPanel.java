@@ -3,6 +3,7 @@ package app.x360pocket.desktop;
 import app.x360pocket.ftp.FtpConfig;
 import app.x360pocket.transfer.EntryInfo;
 import app.x360pocket.transfer.FtpEndpoint;
+import app.x360pocket.transfer.FtpDiagnostic;
 import app.x360pocket.transfer.JobSpec;
 import app.x360pocket.transfer.LocalEndpoint;
 import app.x360pocket.transfer.PathUtil;
@@ -51,7 +52,8 @@ final class FtpPanel {
         field(controls, 1, "Servidor", row(new JLabel("Host"), host, new JLabel("Porta"), port,
                 new JLabel("Raiz"), root), null);
         field(controls, 2, "Credenciais", row(new JLabel("Usuário"), user, new JLabel("Senha"), password,
-                primary("Conectar", () -> app.guarded(this::connect))), null);
+                primary("Conectar", () -> app.guarded(this::connect)),
+                button("Testar conexão", () -> app.guarded(this::testConnection))), null);
         field(controls, 3, "", useTemp, null);
         label(host, "Host");
         label(port, "Porta");
@@ -106,7 +108,17 @@ final class FtpPanel {
         field.getAccessibleContext().setAccessibleName(name);
     }
 
-    private void connect() {
+    private void connect() { browse(formConnection(), ""); }
+
+    private void testConnection() {
+        Connection selected = formConnection();
+        app.<String>run("Teste de FTP", false, false,
+                task -> FtpDiagnostic.test(selected.config(), selected.root()),
+                result -> JOptionPane.showMessageDialog(app.frame, text(result, 5), "Diagnóstico de FTP",
+                        JOptionPane.INFORMATION_MESSAGE));
+    }
+
+    private Connection formConnection() {
         String server = host.getText().strip();
         if (server.isEmpty()) throw new IllegalArgumentException("Informe o IP ou hostname do console.");
         int number;
@@ -117,7 +129,7 @@ final class FtpPanel {
         String pass;
         try { pass = new String(secret); }
         finally { Arrays.fill(secret, '\0'); }
-        browse(new Connection(new FtpConfig(server, number, user.getText(), pass), root.getText().strip()), "");
+        return new Connection(new FtpConfig(server, number, user.getText(), pass), root.getText().strip());
     }
 
     private Connection connection() {
@@ -158,7 +170,7 @@ final class FtpPanel {
         Path source = TransferPanel.localSource(choice);
         String name = source.getFileName().toString();
         String remote = PathUtil.join(directory, name);
-        app.enqueue(new JobSpec("Envio FTP de " + name, new LocalEndpoint(source.getParent()), name,
+        app.previewAndEnqueue(new JobSpec("Envio FTP de " + name, new LocalEndpoint(source.getParent()), name,
                 endpoint(connection), remote).useTempFile(useTemp.isSelected()));
     }
 
@@ -168,7 +180,7 @@ final class FtpPanel {
         Path choice = app.choose("Salvar em pasta local", JFileChooser.DIRECTORIES_ONLY);
         if (choice == null) return;
         Path destination = TransferPanel.localDirectory(choice);
-        app.enqueue(new JobSpec("Download FTP de " + entry.name(), endpoint(connection),
+        app.previewAndEnqueue(new JobSpec("Download FTP de " + entry.name(), endpoint(connection),
                 PathUtil.join(directory, entry.name()), new LocalEndpoint(destination), entry.name())
                 .useTempFile(useTemp.isSelected()));
     }

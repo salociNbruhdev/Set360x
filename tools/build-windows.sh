@@ -32,6 +32,12 @@ install -m 644 desktop/windows/NOTICE-NSIS.txt "$package/NOTICE-NSIS.txt"
 makensis -V2 "-DSET360X_LAUNCHER=$package/Set360x.exe" desktop/windows/Set360x.nsi
 sed 's/$/\r/' desktop/windows/LEIA-ME.txt > "$package/LEIA-ME.txt"
 
+installer="set360x-$version-windows-x64-setup.exe"
+makensis -V2 "-DSET360X_PACKAGE=$package" "-DSET360X_INSTALLER=$stage/$installer" \
+    "-DSET360X_VERSION=$version" desktop/windows/Installer.nsi
+mv "$stage/$installer" dist/
+
 (cd "$stage" && zip -qr "set360x-$version-windows-x64.zip" Set360x)
 mv "$stage/set360x-$version-windows-x64.zip" dist/
 printf 'dist/set360x-%s-windows-x64.zip\n' "$version"
+printf 'dist/%s\n' "$installer"

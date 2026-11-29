@@ -86,7 +86,7 @@ fun X360App() {
             composable("conteudo/{titleId}", arguments = listOf(navArgument("titleId") { type = NavType.StringType })) { e ->
                 GameDetailScreen(contentVm, e.arguments?.getString("titleId") ?: "", onBack = { nav.popBackStack() })
             }
-            composable(Destination.History.route) { HistoryScreen() }
+            composable(Destination.History.route) { HistoryScreen(transferVm) }
         }
     }
 }

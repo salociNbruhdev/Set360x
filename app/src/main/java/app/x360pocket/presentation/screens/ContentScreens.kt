@@ -5,6 +5,9 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,6 +69,15 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
     }
     val pickPackages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) vm.prepareImport(uris)
+    }
+
+    var checkedTitles by remember { mutableStateOf(setOf<String>()) }
+    var onlyCategory by rememberSaveable { mutableStateOf<Category?>(null) }
+    val batch = games.filter { it.titleId in checkedTitles }.flatMap { game ->
+        game.items.filter { it.header != null && (onlyCategory == null || it.category() == onlyCategory) }
+    }
+    val pickBatchTarget = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) vm.prepareExport(batch, uri)
     }
 
     val shown = ContentIndex.filter(games, query).filter {
@@ -160,12 +172,34 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
             if (shown.isEmpty()) {
                 item { EmptyState(if (games.isEmpty()) "Nenhum jogo ou pacote encontrado na pasta." else "Nenhum jogo corresponde à busca.") }
             }
-            items(shown, key = { it.titleId }) { g -> GameCard(g) { onOpenGame(g.titleId) } }
+            if (checkedTitles.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${checkedTitles.size} título(s) selecionado(s)")
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(null, Category.GAME, Category.DLC, Category.UPDATE).forEach { category ->
+                                FilterChip(selected = onlyCategory == category, onClick = { onlyCategory = category },
+                                    label = { Text(category?.label() ?: "Todos") })
+                            }
+                        }
+                        Button(onClick = { pickBatchTarget.launch(null) }, enabled = !busy && batch.isNotEmpty()) {
+                            Text("Exportar em lote (${batch.size})")
+                        }
+                        TextButton(onClick = { checkedTitles = emptySet() }) { Text("Limpar seleção") }
+                    }
+                }
+            }
+            items(shown, key = { it.titleId }) { g ->
+                GameCard(g, g.titleId in checkedTitles, { checked ->
+                    checkedTitles = if (checked) checkedTitles + g.titleId else checkedTitles - g.titleId
+                }) { onOpenGame(g.titleId) }
+            }
         } else if (meta == null && scan !is ScanUi.Scanning) {
             item { EmptyState("Nenhuma varredura feita ainda.") }
         }
     }
 
+    ContentExportDialog(vm)
     review?.let { list ->
         val ready = list.count { it.plan.confidence == ImportPlan.Confidence.CONFIDENT }
         AlertDialog(
@@ -195,13 +229,16 @@ fun ContentManagerScreen(vm: ContentViewModel, onOpenGame: (String) -> Unit) {
 }
 
 @Composable
-private fun GameCard(g: GameEntry, onClick: () -> Unit) {
+private fun GameCard(g: GameEntry, checked: Boolean, onCheck: (Boolean) -> Unit, onClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(g.displayName(), style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(checked = checked, onCheckedChange = onCheck)
+                Text(g.displayName(), style = MaterialTheme.typography.titleMedium)
+            }
             Text("Title ID ${g.titleId}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             val others = g.count(Category.MARKETPLACE) + g.unidentified().size
             Text(
@@ -226,11 +263,7 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
     var selected by remember { mutableStateOf(setOf<String>()) }
     var naming by rememberSaveable { mutableStateOf(false) }
     var nameDraft by rememberSaveable { mutableStateOf("") }
-    var confirmExport by remember { mutableStateOf<Uri?>(null) }
-
-    val pickDest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        if (uri != null) confirmExport = uri
-    }
+    val detailsSummary by vm.summary.collectAsStateWithLifecycle()
 
     if (game == null) {
         ScreenList("Jogo") {
@@ -243,6 +276,9 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
     val current = categories[tab]
     val list = game.items(current)
     val chosen = game.items.filter { it.path in selected }
+    val pickDest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) vm.prepareExport(chosen, uri)
+    }
 
     ScreenList(game.displayName()) {
         item {
@@ -267,7 +303,7 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
             item { EmptyState("Nada encontrado em ${current.label()}.") }
         }
         items(list, key = { it.path }) { item ->
-            ItemCard(item, item.path in selected, current != Category.GAME) { on ->
+            ItemCard(item, item.path in selected, item.header != null) { on ->
                 selected = if (on) selected + item.path else selected - item.path
             }
         }
@@ -276,14 +312,31 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
             item { Text("Não identificados", style = MaterialTheme.typography.titleSmall) }
             items(loose, key = { "u:" + it.path }) { item -> ItemCard(item, false, false) { } }
         }
+        transfer?.let { t ->
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${t.label} ${t.index}/${t.count} · ${t.fileName}")
+                    if (t.total > 0) {
+                        LinearProgressIndicator(progress = { (t.done.toFloat() / t.total).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                    OutlinedButton(onClick = vm::cancelTransfer) { Text("Cancelar") }
+                }
+            }
+        }
+        if (detailsSummary.isNotEmpty()) item {
+            Column {
+                detailsSummary.forEach { Text(it) }
+                TextButton(onClick = vm::clearSummary) { Text("Fechar resultado") }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { pickDest.launch(null) }, enabled = chosen.isNotEmpty() && transfer == null) {
                     Text("Exportar selecionados (${chosen.size})")
                 }
                 Text(
-                    "A exportação copia os pacotes sem alterá-los para TITLEID/TIPO/arquivo na pasta escolhida. " +
-                        "Jogos GOD (com pasta .data) ainda não podem ser exportados.",
+                    "A exportação usa TITLEID/TIPO/arquivo e inclui as partes .data dos pacotes GOD.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -302,13 +355,32 @@ fun GameDetailScreen(vm: ContentViewModel, titleId: String, onBack: () -> Unit) 
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancelar") } },
         )
     }
-    confirmExport?.let { dest ->
+    ContentExportDialog(vm)
+}
+
+@Composable
+private fun ContentExportDialog(vm: ContentViewModel) {
+    val preview by vm.exportPreview.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    preview?.let { planned ->
+        val tooSmall = planned.free >= 0 && planned.conflicts == 0 && planned.bytes > planned.free
         AlertDialog(
-            onDismissRequest = { confirmExport = null },
-            title = { Text("Exportar ${chosen.size} item(ns)?") },
-            text = { Text("Os arquivos serão copiados (originais intactos) para a pasta escolhida, organizados por título e tipo. Arquivos já existentes lá não serão sobrescritos.") },
-            confirmButton = { TextButton(onClick = { vm.export(chosen, dest); confirmExport = null; selected = emptySet() }) { Text("Exportar") } },
-            dismissButton = { TextButton(onClick = { confirmExport = null }) { Text("Cancelar") } },
+            onDismissRequest = vm::dismissExport,
+            title = { Text("Revisar exportação") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Text("Origem · ${planned.source}") }
+                    item { Text("Destino · ${planned.target}") }
+                    item { Text("${planned.items.size} pacote(s) · ${Formatter.formatFileSize(ctx, planned.bytes)}") }
+                    item { Text(if (planned.free < 0) "Espaço livre não informado pelo destino."
+                        else "Espaço livre · ${Formatter.formatFileSize(ctx, planned.free)}") }
+                    if (tooSmall) item { Text("Espaço insuficiente.", color = MaterialTheme.colorScheme.error) }
+                    item { Text("${planned.conflicts} conflito(s) · os arquivos existentes serão preservados.") }
+                    items(planned.examples) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::confirmExport, enabled = !tooSmall) { Text("Exportar") } },
+            dismissButton = { TextButton(onClick = vm::dismissExport) { Text("Voltar") } },
         )
     }
 }

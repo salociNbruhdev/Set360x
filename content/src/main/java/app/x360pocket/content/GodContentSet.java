@@ -1,6 +1,7 @@
 package app.x360pocket.content;
 
 import java.io.IOException;
+import java.io.DataInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -23,41 +24,60 @@ public final class GodContentSet {
     private record Parts(Path directory, int count, long size) {}
 
     private static Parts inspect(Path header) throws IOException {
-        byte[] bytes;
-        try (var input = Files.newInputStream(header, LinkOption.NOFOLLOW_LINKS)) {
-            bytes = input.readNBytes(StfsHeaderParser.READ_BYTES);
+        Path data = header.resolveSibling(header.getFileName() + ".data");
+        if (!Files.isRegularFile(header, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Falta o cabeçalho ou a pasta " + data.getFileName());
         }
-        var parsed = StfsHeaderParser.parse(bytes, bytes.length);
-        StfsHeader info = parsed.header();
+        var parts = verify(new FileTreeNode(header), new FileTreeNode(data));
+        try (var paths = Files.list(data)) {
+            if (paths.limit(parts.size() + 1L).count() != parts.size()) {
+                throw new IOException("A pasta GOD contém arquivos adicionais ou inválidos.");
+            }
+        }
+        long size = 0;
+        for (TreeNode part : parts) size = Math.addExact(size, part.length());
+        return new Parts(data, parts.size(), size);
+    }
+
+    /** Confere o cabeçalho, a sequência das partes, seu tamanho e o vínculo com a primeira parte. */
+    public static java.util.List<TreeNode> verify(TreeNode header, TreeNode data) throws IOException {
+        byte[] bytes = new byte[StfsHeaderParser.READ_BYTES];
+        try (var input = new DataInputStream(header.open())) {
+            input.readFully(bytes);
+        }
+        StfsHeader info = StfsHeaderParser.parse(bytes, bytes.length).header();
         if (info == null || info.contentType != 0x7000 || info.hashStatus != StfsHeader.HashStatus.MATCH) {
             throw new IOException("Cabeçalho GOD ausente, truncado ou com SHA-1 inválido.");
         }
         long count = Integer.toUnsignedLong(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0x3A0));
-        if (count < 1 || count > 10_000) throw new IOException("Quantidade de partes GOD inválida.");
-        Path data = header.resolveSibling(header.getFileName() + ".data");
-        if (!Files.isDirectory(data, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Falta a pasta " + data.getFileName());
-        long size = 0;
-        try (var children = Files.list(data)) {
-            if (children.limit(count + 1).count() != count) throw new IOException("Quantidade de arquivos .data divergente.");
+        if (count < 1 || count > 10_000 || data == null || !data.isDirectory()) {
+            throw new IOException("Pasta de partes GOD ausente ou quantidade inválida.");
         }
-        for (int i = 0; i < count; i++) {
-            Path part = data.resolve(partName(i));
-            if (!Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS) || Files.size(part) < 0x1000) {
-                throw new IOException("Parte GOD ausente ou truncada: " + part.getFileName());
+        var children = new java.util.ArrayList<>(data.children());
+        if (children.size() != count) throw new IOException("Quantidade de arquivos .data divergente.");
+        children.sort(java.util.Comparator.comparing(TreeNode::name));
+        long size = 0;
+        for (int i = 0; i < children.size(); i++) {
+            TreeNode part = children.get(i);
+            if (!part.name().equals(partName(i)) || part.isDirectory() || part.length() < 0x1000) {
+                throw new IOException("Parte GOD ausente ou truncada: " + partName(i));
             }
-            size = Math.addExact(size, Files.size(part));
+            size = Math.addExact(size, part.length());
         }
         long expected = Integer.toUnsignedLong(ByteBuffer.wrap(bytes).getInt(0x3A4));
         if (size / 256 != expected) throw new IOException("Tamanho das partes GOD diverge do cabeçalho.");
-        try (var first = Files.newInputStream(data.resolve(partName(0)), LinkOption.NOFOLLOW_LINKS)) {
-            byte[] digest = MessageDigest.getInstance("SHA-1").digest(first.readNBytes(0x1000));
+        try (var first = new DataInputStream(children.get(0).open())) {
+            byte[] table = new byte[0x1000];
+            first.readFully(table);
+            byte[] digest = MessageDigest.getInstance("SHA-1").digest(table);
             if (!Arrays.equals(digest, Arrays.copyOfRange(bytes, 0x37D, 0x391))) {
                 throw new IOException("A primeira parte GOD não corresponde ao cabeçalho.");
             }
         } catch (NoSuchAlgorithmException e) {
             throw new IOException("SHA-1 indisponível.", e);
         }
-        return new Parts(data, (int) count, size);
+        return children;
     }
 
     public static void copy(Path header, Path root, String relative, CopyProgress progress) throws IOException {

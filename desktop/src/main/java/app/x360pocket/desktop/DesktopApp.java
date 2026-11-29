@@ -1,6 +1,7 @@
 package app.x360pocket.desktop;
 
 import app.x360pocket.transfer.JobSpec;
+import app.x360pocket.transfer.TransferPreview;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -27,7 +28,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 
 public final class DesktopApp {
-    static final String VERSION = "0.4.0";
+    static final String VERSION = "0.5.0";
     final JFrame frame = new JFrame("Set360x");
     final Preferences settings = Preferences.userRoot().node("app/x360pocket/desktop");
     final TransferPanel transfer = new TransferPanel(this);
@@ -139,7 +140,10 @@ public final class DesktopApp {
             }
         });
         return section("Histórico", "Conversões, operações de conteúdo e resultados da fila neste computador.",
-                null, new JScrollPane(entries));
+                row(button("Abrir histórico de transferências", () -> {
+                    tabs.setSelectedComponent(transfer.panel);
+                    transfer.refresh(true);
+                })), new JScrollPane(entries));
     }
 
     void record(String label, String result) {
@@ -149,6 +153,24 @@ public final class DesktopApp {
         history.add(0, entry.length() > 720 ? entry.substring(0, 720) : entry);
         if (history.size() > 50) history.remove(50);
         for (int i = 0; i < history.size(); i++) settings.put("history." + i, history.get(i));
+    }
+
+    void previewAndEnqueue(JobSpec spec) {
+        this.<TransferPreview>run("Prévia da transferência", true, false,
+                task -> TransferPreview.inspect(spec, task::cancelled), preview -> {
+            String message = "Origem · " + preview.source() + "\nDestino · " + preview.destination()
+                    + "\n" + preview.files() + " arquivo(s) · " + preview.bytes() + " bytes"
+                    + (preview.unknownSizes() == 0 ? "" : " · " + preview.unknownSizes() + " de tamanho desconhecido")
+                    + "\nEspaço livre · " + (preview.freeBytes() < 0 ? "não informado" : preview.freeBytes() + " bytes")
+                    + "\nConflitos de nome · " + preview.conflicts() + " · " + (spec.conflict() == app.x360pocket.transfer.ConflictPolicy.OVERWRITE ? "substituir existentes" : "preservar existentes")
+                    + (preview.invalidItems() == 0 ? "" : "\n" + preview.invalidItems() + " item(ns) inválido(s)")
+                    + (preview.examples().isEmpty() ? "" : "\n" + String.join("\n", preview.examples()));
+            if (preview.freeBytes() >= 0 && preview.conflicts() == 0 && preview.bytes() > preview.freeBytes()) {
+                error(message + "\nEspaço insuficiente.");
+                return;
+            }
+            if (confirm("Revisar transferência", message)) guarded(() -> enqueue(spec));
+        });
     }
 
     void enqueue(JobSpec spec) throws java.io.IOException {

@@ -28,6 +28,8 @@ import app.x360pocket.data.ScanMetaEntity
 import app.x360pocket.storage.SafContentSink
 import app.x360pocket.storage.SafTreeNode
 import app.x360pocket.storage.resolvePath
+import app.x360pocket.storage.availableSpace
+import app.x360pocket.storage.copyGodToSaf
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -62,6 +64,11 @@ data class TransferUi(val label: String, val fileName: String, val done: Long, v
 
 data class ImportCandidate(val uri: Uri, val fileName: String, val size: Long, val plan: ImportPlan)
 
+data class ContentExportPreview(
+    val items: List<ContentItem>, val destination: Uri, val source: String, val target: String,
+    val bytes: Long, val free: Long, val conflicts: Int, val examples: List<String>,
+)
+
 class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
     private val db = (app as X360Application).contentDatabase.dao()
     private val cancelFlag = AtomicBoolean(false)
@@ -80,6 +87,9 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
     val summary: StateFlow<List<String>> = _summary.asStateFlow()
     private val _importReview = MutableStateFlow<List<ImportCandidate>?>(null)
     val importReview: StateFlow<List<ImportCandidate>?> = _importReview.asStateFlow()
+
+    private val _exportPreview = MutableStateFlow<ContentExportPreview?>(null)
+    val exportPreview = _exportPreview.asStateFlow()
 
     /** Jogos agrupados; recalculados quando a varredura ou os nomes manuais mudam. */
     val games: StateFlow<List<GameEntry>> = combine(_items, db.manualNames()) { items, manual ->
@@ -180,8 +190,50 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------- exportação ----------------
 
-    /** Copia os itens (um arquivo cada) para TITLEID/TIPO/arquivo dentro da pasta escolhida. */
-    fun export(items: List<ContentItem>, destTree: Uri) {
+    private fun exportPath(item: ContentItem): String {
+        val header = requireNotNull(item.header)
+        return "${header.titleIdHex()}/${header.contentTypeHex()}/${item.fileName}"
+    }
+
+    fun prepareExport(items: List<ContentItem>, destination: Uri) {
+        if (transferJob?.isActive == true || _scan.value is ScanUi.Scanning) return
+        val selected = items.filter { it.header != null }.distinctBy { it.path }
+        if (selected.isEmpty()) return
+        transferJob = viewModelScope.launch {
+            try {
+                _exportPreview.value = withContext(Dispatchers.IO) {
+                    val root = contentRootDoc() ?: throw IOException("Abra a biblioteca de origem.")
+                    val dest = DocumentFile.fromTreeUri(app, destination)
+                        ?: throw IOException("Pasta de destino inacessível.")
+                    val sink = SafContentSink(app, dest)
+                    val paths = mutableSetOf<String>()
+                    val conflicts = selected.mapNotNull {
+                        val target = exportPath(it)
+                        if (!paths.add(target.lowercase(java.util.Locale.ROOT)) || sink.exists(target) ||
+                            it.header.contentType == 0x7000 && sink.exists("$target.data")) target else null
+                    }
+                    ContentExportPreview(selected, destination, root.name.orEmpty() + " · " + root.uri,
+                        dest.name.orEmpty() + " · " + destination, selected.sumOf { it.totalBytes().coerceAtLeast(0) },
+                        availableSpace(app, destination), conflicts.size, conflicts.take(10))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _summary.value = listOf(e.message ?: "Não foi possível preparar a exportação.")
+            }
+        }
+    }
+
+    fun dismissExport() { _exportPreview.value = null }
+
+    fun confirmExport() {
+        val preview = _exportPreview.value ?: return
+        dismissExport()
+        export(preview.items, preview.destination)
+    }
+
+    /** Copia os pacotes para TITLEID/TIPO e preserva as partes de jogos GOD. */
+    private fun export(items: List<ContentItem>, destTree: Uri) {
         if (_transfer.value != null || _scan.value is ScanUi.Scanning) return
         cancelFlag.set(false)
         _summary.value = emptyList()
@@ -195,17 +247,13 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
                     val sink = SafContentSink(app, dest)
                     items.forEachIndexed { idx, item ->
                         val header = item.header
-                        if (header == null || header.category() == Category.GAME) {
-                            lines += "Ignorado ${item.fileName}: " +
-                                if (header == null) "não é um pacote legível." else "exportação de jogos (GOD, com pasta .data) ainda não é suportada."
-                            return@forEachIndexed
-                        }
+                        if (header == null) return@forEachIndexed
                         val src = resolvePath(root, item.path)
                         if (src == null) {
                             lines += "Falhou ${item.fileName}: arquivo não encontrado (refaça a varredura)."
                             return@forEachIndexed
                         }
-                        val rel = "${header.titleIdHex()}/${header.contentTypeHex()}/${item.fileName}"
+                        val rel = exportPath(item)
                         val progress = object : CopyProgress {
                             override fun onBytes(done: Long, total: Long) {
                                 _transfer.value = TransferUi("Exportando", item.fileName, done, total, idx + 1, items.size)
@@ -215,9 +263,13 @@ class ContentViewModel(private val app: Application) : AndroidViewModel(app) {
                         }
                         _transfer.value = TransferUi("Exportando", item.fileName, 0, item.sizeBytes, idx + 1, items.size)
                         try {
-                            app.contentResolver.openInputStream(src.uri).use { input ->
-                                if (input == null) throw IOException("Não foi possível abrir o arquivo.")
-                                ContentCopier.copy(input, item.sizeBytes, sink, rel, progress)
+                            if (header.contentType == 0x7000) {
+                                val parts = resolvePath(root, "${item.path}.data")?.let { SafTreeNode(app, it) }
+                                copyGodToSaf(SafTreeNode(app, src), parts, sink, rel, progress)
+                            } else {
+                                SafTreeNode(app, src).open().use { input ->
+                                    ContentCopier.copy(input, item.sizeBytes, sink, rel, progress)
+                                }
                             }
                             lines += "Exportado e verificado (SHA-256): $rel"
                         } catch (e: ContentException) {

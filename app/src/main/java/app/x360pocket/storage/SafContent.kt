@@ -55,6 +55,19 @@ class SafContentSink(private val context: Context, private val root: DocumentFil
         }
     }
 
+    fun createFreshDirectory(relativePath: String): DocumentFile {
+        val parent = resolvePath(root, relativePath.substringBeforeLast('/'))
+            ?: throw IOException("Pasta de destino inexistente.")
+        val name = relativePath.substringAfterLast('/')
+        if (parent.findFile(name) != null) throw IOException("Já existe: $relativePath")
+        val dir = parent.createDirectory(name) ?: throw IOException("Não foi possível criar $relativePath.")
+        if (dir.name != name) {
+            dir.delete()
+            throw IOException("O armazenamento alterou o nome de $relativePath.")
+        }
+        return dir
+    }
+
     override fun createFile(relativePath: String): OutputStream {
         val idx = relativePath.lastIndexOf('/')
         val parent = if (idx < 0) root else resolvePath(root, relativePath.substring(0, idx))

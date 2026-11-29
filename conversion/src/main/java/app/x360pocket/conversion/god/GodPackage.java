@@ -5,6 +5,7 @@ import app.x360pocket.conversion.xdvdfs.RandomAccessSource;
 import app.x360pocket.conversion.xdvdfs.XdvdfsEntry;
 import app.x360pocket.conversion.xdvdfs.XdvdfsImage;
 import java.io.IOException;
+import java.io.DataInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +32,18 @@ public final class GodPackage {
     public record Result(Path header, Path data, Execution execution, GodConverter.Outcome volume) {}
 
     private GodPackage() {}
+
+    /** Tamanho exato da saída GOD para o volume inteiro, incluindo o cabeçalho. */
+    public static long requiredBytes(RandomAccessSource source) throws IOException {
+        long bytes = source.length() - XdvdfsImage.open(source).layout().offset();
+        if (bytes <= 0) throw new IOException("Volume de dados vazio.");
+        long blocks = GodWriter.blockCount(bytes);
+        if (blocks > 0xFFFFFF) throw new IOException("Pacote grande demais para o cabeçalho SVOD.");
+        long fullParts = blocks / GodWriter.BLOCKS_PER_PART;
+        long lastBlocks = blocks % GodWriter.BLOCKS_PER_PART;
+        return HEADER_LENGTH + fullParts * GodWriter.partFileSize(GodWriter.BLOCKS_PER_PART)
+                + (lastBlocks == 0 ? 0 : GodWriter.partFileSize(lastBlocks));
+    }
 
     public static Result write(RandomAccessSource source, Path output, String displayName, boolean trim,
                                ProgressListener progress) throws IOException {
@@ -104,9 +117,10 @@ public final class GodPackage {
         byte[] bytes;
         try (var in = GodPackage.class.getResourceAsStream("empty_live.bin")) {
             if (in == null) throw new IOException("Modelo LIVE indisponível.");
-            bytes = in.readNBytes(HEADER_LENGTH + 1);
+            bytes = new byte[HEADER_LENGTH];
+            new DataInputStream(in).readFully(bytes);
+            if (in.read() >= 0) throw new IOException("Modelo LIVE inválido.");
         }
-        if (bytes.length != HEADER_LENGTH) throw new IOException("Modelo LIVE inválido.");
         long size = 0;
         for (int i = 0; i < result.partCount(); i++) size += result.partSize(i);
         if (result.blockCount() > 0xFFFFFF || size / 256 > 0xFFFFFFFFL) {
@@ -123,7 +137,9 @@ public final class GodPackage {
         fields.order(ByteOrder.LITTLE_ENDIAN).putInt(0x3A0, result.partCount());
         fields.order(ByteOrder.BIG_ENDIAN).putInt(0x3A4, (int) (size / 256));
         System.arraycopy(result.rootMhtDigest(), 0, bytes, 0x37D, 20);
-        String title = name == null || name.isBlank() ? execution.titleHex() : name.strip().replace("\0", "");
+        String title = name == null ? "" : stripName(name);
+        if (title.isEmpty()) title = execution.titleHex();
+        title = title.replace("\0", "");
         int end = Math.min(title.length(), 63);
         if (end > 0 && Character.isHighSurrogate(title.charAt(end - 1))) end--;
         byte[] encoded = title.substring(0, end).getBytes(StandardCharsets.UTF_16BE);
@@ -134,6 +150,14 @@ public final class GodPackage {
         bytes[0x35B] = bytes[0x35F] = bytes[0x391] = 0;
         System.arraycopy(HashList.sha1(bytes, 0x344, HEADER_LENGTH - 0x344), 0, bytes, 0x32C, 20);
         return bytes;
+    }
+
+    private static String stripName(String name) {
+        int start = 0;
+        int end = name.length();
+        while (start < end && Character.isWhitespace(name.charAt(start))) start++;
+        while (end > start && Character.isWhitespace(name.charAt(end - 1))) end--;
+        return name.substring(start, end);
     }
 
     private static Path directory(Path path) throws IOException {

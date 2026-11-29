@@ -40,7 +40,8 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
     }
     val running = state is ExtractionUiState.Running
     val ready = state is ExtractionUiState.Ready ||
-        state is ExtractionUiState.Finished || state is ExtractionUiState.Cancelled
+        state is ExtractionUiState.Finished || state is ExtractionUiState.GodFinished ||
+        state is ExtractionUiState.Cancelled || state is ExtractionUiState.Failed && isoName != null
     fun size(bytes: Long): String = Formatter.formatFileSize(ctx, bytes)
 
     ScreenList("Conversor") {
@@ -62,7 +63,7 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                 OutlinedTextField(
                     value = folderName,
                     onValueChange = vm::onFolderNameChanged,
-                    label = { Text("Nome da pasta do jogo") },
+                    label = { Text("Nome do jogo") },
                     singleLine = true,
                     enabled = !running,
                     modifier = Modifier.fillMaxWidth(),
@@ -98,6 +99,11 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                     )
                     s.warnings.forEach { Text("Aviso: $it", style = MaterialTheme.typography.bodySmall) }
                 }
+                is ExtractionUiState.GodFinished -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Pacote GOD verificado · ${s.relative}", color = MaterialTheme.colorScheme.primary)
+                    Text(size(s.bytes))
+                    s.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 is ExtractionUiState.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
                 ExtractionUiState.Cancelled -> Text("Operação cancelada. Nada foi mantido no destino.")
             }
@@ -107,24 +113,18 @@ fun ConverterScreen(vm: ConverterViewModel = viewModel()) {
                 if (running) {
                     OutlinedButton(onClick = vm::cancel) { Text("Cancelar") }
                 } else {
-                    Button(onClick = vm::startExtraction, enabled = ready && destUri != null) { Text("Extrair") }
+                    Button(onClick = vm::startExtraction, enabled = ready && destUri != null) { Text("Extrair para XEX") }
+                    OutlinedButton(onClick = vm::startGod, enabled = ready && destUri != null) { Text("Converter para GOD") }
                 }
                 Text(
-                    "Espaço disponível: não mensurável pelo seletor de pastas do Android. " +
-                        "Um erro de espaço é detectado durante a gravação e o resultado parcial é removido.",
+                    "O GOD usa espaço interno temporário e grava o pacote na pasta escolhida.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
-        item {
-            FeatureCard(
-                "ISO → GOD",
-                "A conversão para Games on Demand está disponível na versão desktop.",
-                FeatureStatus.PARTIAL,
-            )
-        }
+
     }
 }
 

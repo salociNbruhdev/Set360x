@@ -3,6 +3,7 @@ package app.x360pocket.presentation.screens
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,13 +11,18 @@ import app.x360pocket.X360Application
 import app.x360pocket.ftp.FtpConfig
 import app.x360pocket.hub.FtpProfile
 import app.x360pocket.hub.FtpProfileStore
-import app.x360pocket.storage.SafEndpoint
+import app.x360pocket.hub.TransferLocation
+import app.x360pocket.hub.TransferRequest
 import app.x360pocket.transfer.ConflictPolicy
 import app.x360pocket.transfer.EntryInfo
 import app.x360pocket.transfer.FtpEndpoint
-import app.x360pocket.transfer.JobSpec
+import app.x360pocket.transfer.FtpDiagnostic
+import app.x360pocket.transfer.JobSnapshot
+import app.x360pocket.transfer.TransferPreview
 import app.x360pocket.transfer.VerifyMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +52,18 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
+    private val _preview = MutableStateFlow<TransferPreview?>(null)
+    val preview = _preview.asStateFlow()
+    private val _preparing = MutableStateFlow(false)
+    val preparing = _preparing.asStateFlow()
+    private val _details = MutableStateFlow<JobSnapshot?>(null)
+    val details = _details.asStateFlow()
+    private var pending: TransferRequest? = null
+
+    init {
+        viewModelScope.launch { hub.notice.collect { if (it != null) _notice.value = it } }
+    }
+
     /** Política escolhida pelo usuário para arquivos que já existem no destino. */
     private val _overwrite = MutableStateFlow(false)
     val overwrite: StateFlow<Boolean> = _overwrite.asStateFlow()
@@ -73,6 +91,16 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun endpoint(p: FtpProfile) =
         FtpEndpoint(FtpConfig(p.host, p.port, p.user, store.password(p.id)), p.basePath)
+
+    fun testProfile(p: FtpProfile, password: String? = null) {
+        _notice.value = "Testando ${p.name}…"
+        viewModelScope.launch {
+            _notice.value = withContext(Dispatchers.IO) {
+                runCatching { FtpDiagnostic.test(FtpConfig(p.host, p.port, p.user, password ?: store.password(p.id)), p.basePath) }
+                    .getOrElse { it.message ?: "Não foi possível testar a conexão FTP." }
+            }
+        }
+    }
 
     fun open(p: FtpProfile) {
         _browse.value = BrowseState(profile = p)
@@ -113,72 +141,113 @@ class TransferViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------- trabalhos ----------------
 
-    private fun safRoot(uri: Uri, isFolder: Boolean): DocumentFile? {
-        runCatching {
-            app.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+    private fun location(uri: Uri, folder: Boolean, writable: Boolean = false): TransferLocation {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        try {
+            app.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (e: SecurityException) {
+            throw IllegalArgumentException("O provedor não permite reabrir esse item. Escolha uma pasta ou arquivo local.", e)
         }
-        return if (isFolder) DocumentFile.fromTreeUri(app, uri) else DocumentFile.fromSingleUri(app, uri)
+        val root = if (folder) DocumentFile.fromTreeUri(app, uri) else DocumentFile.fromSingleUri(app, uri)
+        return TransferLocation(root?.name ?: if (folder) "Pasta" else "Arquivo", uri.toString(), folder)
     }
 
-    private fun policy() = if (_overwrite.value) ConflictPolicy.OVERWRITE else ConflictPolicy.SKIP_SAME_SIZE
-    private fun verify() = if (_hashVerify.value) VerifyMode.HASH else VerifyMode.SIZE
+    private fun request(label: String, source: TransferLocation, from: String, target: TransferLocation, to: String) =
+        TransferRequest(label, source, from, target, to,
+            if (_overwrite.value) ConflictPolicy.OVERWRITE else ConflictPolicy.SKIP_SAME_SIZE,
+            if (_hashVerify.value) VerifyMode.HASH else VerifyMode.SIZE)
 
-    private fun JobSpec.configured(): JobSpec = conflict(policy()).verify(verify())
+    private fun preview(make: () -> TransferRequest) {
+        if (_preparing.value || pending != null) return
+        _preparing.value = true
+        _notice.value = "Preparando prévia da transferência…"
+        viewModelScope.launch {
+            try {
+                val (request, result) = withContext(Dispatchers.IO) {
+                    val next = make()
+                    next to TransferPreview.inspect(next.spec(app, store)) { !isActive }
+                }
+                pending = request
+                _preview.value = result
+                _notice.value = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notice.value = e.message ?: "Não foi possível preparar a transferência."
+            } finally {
+                _preparing.value = false
+            }
+        }
+    }
 
-    /** Celular → console, na pasta que está aberta no navegador. */
+    fun dismissPreview() { pending = null; _preview.value = null }
+
+    fun confirmPreview() {
+        val request = pending ?: return
+        dismissPreview()
+        _preparing.value = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { hub.submit(request) }
+                _notice.value = "Transferência adicionada à fila."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notice.value = e.message ?: "Não foi possível salvar a transferência."
+            } finally {
+                _preparing.value = false
+            }
+        }
+    }
+
     fun upload(uri: Uri, isFolder: Boolean) {
         val b = _browse.value
         val p = b.profile ?: return
-        val root = safRoot(uri, isFolder)
-        if (root == null) {
-            _notice.value = "O Android não permitiu abrir o item escolhido."
-            return
+        preview {
+            val source = location(uri, isFolder)
+            val target = TransferLocation(p.name, profile = p)
+            request("Enviar ${source.label} → ${p.name}", source, "", target, join(b.path, source.label))
         }
-        val name = root.name ?: if (isFolder) "pasta" else "arquivo"
-        val spec = JobSpec("Enviar $name → ${p.name}", SafEndpoint(app, root, name), "", endpoint(p), join(b.path, name))
-        hub.queue.submit(spec.configured())
-        _notice.value = "\"$name\" entrou na fila de envio."
     }
 
-    /** Console → celular (pasta escolhida no seletor). */
     fun download(entry: EntryInfo, destTree: Uri) {
         val b = _browse.value
         val p = b.profile ?: return
-        val dest = safRoot(destTree, true)
-        if (dest == null) {
-            _notice.value = "O Android não permitiu abrir a pasta de destino."
-            return
+        preview {
+            val target = location(destTree, true, writable = true)
+            request("Baixar ${entry.name()} ← ${p.name}", TransferLocation(p.name, profile = p),
+                join(b.path, entry.name()), target, entry.name())
         }
-        val spec = JobSpec(
-            "Baixar ${entry.name()} ← ${p.name}", endpoint(p), join(b.path, entry.name()),
-            SafEndpoint(app, dest, dest.name ?: "destino"), entry.name(),
-        )
-        hub.queue.submit(spec.configured())
-        _notice.value = "\"${entry.name()}\" entrou na fila de download."
     }
 
-    /** Celular → celular (interno, cartão SD, USB visível ao Android). */
-    fun copyLocal(src: Uri, srcIsFolder: Boolean, destTree: Uri) {
-        val s = safRoot(src, srcIsFolder)
-        val d = safRoot(destTree, true)
-        if (s == null || d == null) {
-            _notice.value = "O Android não permitiu abrir origem ou destino."
-            return
+    fun copyLocal(src: Uri, srcIsFolder: Boolean, destTree: Uri) = preview {
+        val source = location(src, srcIsFolder)
+        val target = location(destTree, true, writable = true)
+        if (src.authority == destTree.authority) {
+            val from = if (srcIsFolder) DocumentsContract.getTreeDocumentId(src) else DocumentsContract.getDocumentId(src)
+            val to = DocumentsContract.getTreeDocumentId(destTree)
+            val output = if (to.endsWith(":")) to + source.label else join(to, source.label)
+            require(!output.equals(from, true) && !output.startsWith("$from/", true)) {
+                "Escolha um destino fora da origem."
+            }
         }
-        val name = s.name ?: if (srcIsFolder) "pasta" else "arquivo"
-        val spec = JobSpec(
-            "Copiar $name", SafEndpoint(app, s, name), "", SafEndpoint(app, d, d.name ?: "destino"), name,
-        )
-        hub.queue.submit(spec.configured())
-        _notice.value = "\"$name\" entrou na fila de cópia."
+        request("Copiar ${source.label}", source, "", target, source.label)
     }
 
-    fun pause(id: Long) { hub.queue.pause(id) }
-    fun resume(id: Long) { hub.queue.resume(id) }
-    fun cancel(id: Long) { hub.queue.cancel(id) }
-    fun retryFailed(id: Long) { hub.queue.retryFailed(id) }
+    fun pause(id: Long) = action { hub.queue.pause(id) }
+    fun resume(id: Long) = action { hub.queue.resume(id) }
+    fun cancel(id: Long) = action { hub.queue.cancel(id) }
+    fun retryFailed(id: Long) = action { hub.queue.retryFailed(id) }
+
+    private fun action(run: () -> Boolean) {
+        viewModelScope.launch {
+            if (!withContext(Dispatchers.IO) { run() }) _notice.value = "A ação não está disponível para esta transferência."
+        }
+    }
+
+    fun showDetails(id: Long) { _details.value = hub.queue.snapshot(id) }
+    fun dismissDetails() { _details.value = null }
 
     private fun join(a: String, b: String) = if (a.isEmpty()) b else "$a/$b"
 }

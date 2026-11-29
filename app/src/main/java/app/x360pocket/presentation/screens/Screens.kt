@@ -77,10 +77,21 @@ fun FilesScreen(onOpenContentManager: () -> Unit, onOpenStorage: () -> Unit) {
 }
 
 @Composable
-fun HistoryScreen(vm: HistoryViewModel = viewModel()) {
+fun HistoryScreen(transfers: TransferViewModel, vm: HistoryViewModel = viewModel()) {
+    val jobs by transfers.jobs.collectAsStateWithLifecycle()
+    val notice by transfers.notice.collectAsStateWithLifecycle()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val ops by vm.operations.collectAsStateWithLifecycle()
     val fmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-    ScreenList("Histórico e configurações") {
+    ScreenList("Histórico") {
+        notice?.let { message ->
+            item {
+                Text(message)
+                OutlinedButton(onClick = transfers::dismissNotice) { Text("OK") }
+            }
+        }
+        queueSection(transfers, jobs, ctx)
+        item { Text("Outras operações", style = MaterialTheme.typography.titleMedium) }
         if (ops.isEmpty()) {
             item { EmptyState("Nenhuma operação registrada ainda.") }
         } else {
@@ -105,6 +116,7 @@ fun HistoryScreen(vm: HistoryViewModel = viewModel()) {
             )
         }
     }
+    TransferDialogs(transfers)
 }
 
 private fun labelType(name: String): String =

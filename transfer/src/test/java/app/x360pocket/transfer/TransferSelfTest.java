@@ -519,6 +519,52 @@ public final class TransferSelfTest {
             }
         });
 
+        CASES.put("prévia soma os arquivos e encontra conflitos sem alterar o destino", dir -> {
+            Path source = Files.createDirectory(dir.resolve("source"));
+            Path destination = Files.createDirectory(dir.resolve("destination"));
+            put(source, "pasta/a", new byte[] {1, 2, 3});
+            put(source, "b", new byte[] {4, 5});
+            put(destination, "copia/b", new byte[] {9});
+            var before = tree(destination);
+            var preview = TransferPreview.inspect(new JobSpec("Prévia", new LocalEndpoint(source), "",
+                    new LocalEndpoint(destination), "copia"), () -> false);
+            check(preview.files() == 2 && preview.bytes() == 5, "total de arquivos e bytes");
+            check(preview.freeBytes() >= 0 && preview.conflicts() == 1
+                    && preview.examples().equals(List.of("copia/b")), "espaço e conflito");
+            check(before.equals(tree(destination)), "a prévia não pode gravar no destino");
+        });
+
+        CASES.put("checkpoint preserva arquivos concluídos e permite repetir falhas após reabrir a fila", dir -> {
+            Path source = Files.createDirectory(dir.resolve("source"));
+            Path destination = Files.createDirectory(dir.resolve("destination"));
+            put(source, "a", new byte[] {1});
+            put(source, "b", new byte[] {2, 3});
+            put(destination, "b", new byte[] {9});
+            var spec = new JobSpec("Recuperar", new LocalEndpoint(source), "",
+                    new LocalEndpoint(destination), "").conflict(ConflictPolicy.FAIL);
+            var buffer = new java.io.ByteArrayOutputStream();
+            try (var queue = new TransferQueue(null, null)) {
+                long id = queue.submit(spec);
+                check(queue.awaitIdle(3000), "primeira fila parada");
+                check(queue.snapshot(id).failedItems == 1, "falha esperada");
+                CheckpointCodec.write(new java.io.DataOutputStream(buffer), queue.checkpoint(id));
+            }
+            Files.delete(destination.resolve("b"));
+            put(source, "a", new byte[] {8});
+            var saved = CheckpointCodec.read(new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(buffer.toByteArray())));
+            try (var queue = new TransferQueue(null, null)) {
+                long id = queue.restore(spec, saved);
+                check(queue.snapshot(id).items.get(1).message != null, "motivo da falha recuperado");
+                check(queue.retryFailed(id) && queue.awaitIdle(3000), "arquivo com falha repetido");
+                check(queue.snapshot(id).state == JobState.COMPLETED, "trabalho concluído");
+                check(Arrays.equals(Files.readAllBytes(destination.resolve("a")), new byte[] {1}), "arquivo já concluído preservado");
+                check(Arrays.equals(Files.readAllBytes(destination.resolve("b")), new byte[] {2, 3}), "arquivo repetido");
+                var interrupted = new TransferCheckpoint(JobState.RUNNING, null, saved.warnings(), saved.dirs(), saved.items());
+                check(queue.snapshot(queue.restore(spec, interrupted)).state == JobState.PAUSED, "processo interrompido volta pausado");
+            }
+        });
+
         CASES.put("progresso: bytes monotônicos até o total; evento final COMPLETED", dir -> {
             Path src = mk(dir, "src"), dst = mk(dir, "dst");
             put(src, "g/a.bin", data(29, (int) (2 * MB)));

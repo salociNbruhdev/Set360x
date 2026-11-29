@@ -40,6 +40,7 @@ import app.x360pocket.presentation.components.ScreenList
 import app.x360pocket.transfer.EntryInfo
 import app.x360pocket.transfer.JobSnapshot
 import app.x360pocket.transfer.JobState
+import app.x360pocket.transfer.ItemState
 
 private fun stateLabel(s: JobState) = when (s) {
     JobState.QUEUED -> "Na fila"
@@ -108,6 +109,7 @@ fun LazyListScope.queueSection(vm: TransferViewModel, jobs: List<JobSnapshot>, c
                 if (j.failedItems > 0) {
                     Text("${j.failedItems} arquivo(s) com falha.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
+                TextButton(onClick = { vm.showDetails(j.id) }) { Text("Ver arquivos e falhas") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (j.state) {
                         JobState.QUEUED, JobState.PLANNING, JobState.RUNNING -> {
@@ -184,6 +186,7 @@ fun FtpScreen(vm: TransferViewModel) {
                             TextButton(onClick = { editing = p }) { Text("Editar") }
                             TextButton(onClick = { vm.deleteProfile(p.id) }) { Text("Remover") }
                         }
+                        TextButton(onClick = { vm.testProfile(p) }) { Text("Testar conexão") }
                     }
                 }
             }
@@ -224,6 +227,7 @@ fun FtpScreen(vm: TransferViewModel) {
         queueSection(vm, jobs, ctx)
     }
 
+    TransferDialogs(vm)
     if (creating || editing != null) {
         ProfileDialog(
             initial = editing,
@@ -283,6 +287,7 @@ fun StorageScreen(vm: TransferViewModel, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val jobs by vm.jobs.collectAsStateWithLifecycle()
     val notice by vm.notice.collectAsStateWithLifecycle()
+    val preparing by vm.preparing.collectAsStateWithLifecycle()
     var src by remember { mutableStateOf<Uri?>(null) }
     var srcIsFolder by remember { mutableStateOf(true) }
     var dest by remember { mutableStateOf<Uri?>(null) }
@@ -301,7 +306,7 @@ fun StorageScreen(vm: TransferViewModel, onBack: () -> Unit) {
         item { OutlinedButton(onClick = onBack) { Text("Voltar") } }
         item {
             Text(
-                "Escolha as pastas no seletor do Android. Cópias interrompidas com destino local recomeçam do início.",
+                "Escolha as pastas no seletor do Android. Ao retomar, o app preserva os arquivos concluídos. Alguns destinos exigem recomeçar o arquivo parcial.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -325,10 +330,71 @@ fun StorageScreen(vm: TransferViewModel, onBack: () -> Unit) {
         item { OptionsRow(vm) }
         item {
             Button(
-                enabled = src != null && dest != null,
+                enabled = src != null && dest != null && !preparing,
                 onClick = { vm.copyLocal(src!!, srcIsFolder, dest!!) },
             ) { Text("Copiar") }
         }
         queueSection(vm, jobs, ctx)
+    }
+    TransferDialogs(vm)
+}
+
+@Composable
+fun TransferDialogs(vm: TransferViewModel) {
+    val preview by vm.preview.collectAsStateWithLifecycle()
+    val details by vm.details.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    preview?.let { p ->
+        val tooSmall = p.freeBytes() >= 0 && p.conflicts() == 0 && p.bytes() > p.freeBytes()
+        AlertDialog(
+            onDismissRequest = vm::dismissPreview,
+            title = { Text("Revisar transferência") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Text("Origem · ${p.source()}") }
+                    item { Text("Destino · ${p.destination()}") }
+                    item { Text("${p.files()} arquivo(s) · ${Formatter.formatFileSize(ctx, p.bytes())}") }
+                    if (p.unknownSizes() > 0) item { Text("${p.unknownSizes()} arquivo(s) têm tamanho desconhecido.") }
+                    if (p.invalidItems() > 0) item { Text("${p.invalidItems()} item(ns) inválido(s).") }
+                    item {
+                        Text(if (p.freeBytes() < 0) "Espaço livre não informado pelo destino."
+                            else "Espaço livre · ${Formatter.formatFileSize(ctx, p.freeBytes())}")
+                    }
+                    if (tooSmall) item { Text("Espaço insuficiente no destino.", color = MaterialTheme.colorScheme.error) }
+                    item { Text("${p.conflicts()} conflito(s) de nome") }
+                    items(p.examples()) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = { TextButton(enabled = !tooSmall, onClick = vm::confirmPreview) { Text("Adicionar à fila") } },
+            dismissButton = { TextButton(onClick = vm::dismissPreview) { Text("Voltar") } },
+        )
+    }
+    details?.let { job ->
+        AlertDialog(
+            onDismissRequest = vm::dismissDetails,
+            title = { Text(job.label) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Text(stateLabel(job.state)) }
+                    job.message?.let { item { Text(it) } }
+                    items(job.items.sortedBy { it.state != ItemState.FAILED }) { file ->
+                        Text(file.path, style = MaterialTheme.typography.titleSmall)
+                        val state = when (file.state) {
+                            ItemState.PENDING -> "Pendente"
+                            ItemState.RUNNING -> "Transferindo"
+                            ItemState.DONE -> "Concluído"
+                            ItemState.SKIPPED -> "Ignorado"
+                            ItemState.FAILED -> "Falhou"
+                            ItemState.CANCELLED -> "Cancelado"
+                        }
+                        Text(listOfNotNull(state, file.message).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::dismissDetails) { Text("Fechar") } },
+            dismissButton = if (job.state == JobState.FAILED || job.failedItems > 0 && job.state.isTerminal) {
+                { TextButton(onClick = { vm.retryFailed(job.id); vm.dismissDetails() }) { Text("Repetir falhas") } }
+            } else null,
+        )
     }
 }

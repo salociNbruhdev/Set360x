@@ -199,7 +199,7 @@ public final class TransferQueue implements Closeable {
         synchronized (lock) {
             job = jobs.get(id);
             if (job == null || closed) return false;
-            boolean planFailed = job.state == JobState.FAILED && job.items == null;
+            boolean planFailed = job.state == JobState.FAILED && (job.items == null || !job.dirsCreated);
             boolean anyFailed = false;
             if (job.items != null) {
                 for (Item it : job.items) {
@@ -231,6 +231,50 @@ public final class TransferQueue implements Closeable {
         }
         emit(job, true);
         return true;
+    }
+
+    /** Restores an interrupted job as paused and keeps completed and failed items intact. */
+    public long restore(JobSpec spec, TransferCheckpoint saved) {
+        synchronized (lock) {
+            if (closed) throw new IllegalStateException("fila encerrada");
+            Job job = new Job(nextId++, spec);
+            job.state = saved.state().isTerminal() ? saved.state() : JobState.PAUSED;
+            job.pauseRequested = job.state == JobState.PAUSED;
+            job.message = job.pauseRequested ? "Transferência recuperada. Retome para continuar." : saved.message();
+            job.warnings.addAll(saved.warnings());
+            if (saved.dirs() != null) {
+                job.dirs = new ArrayList<>(saved.dirs());
+                job.items = new ArrayList<>();
+                for (TransferCheckpoint.File item : saved.items()) {
+                    Item restored = new Item(item.relative(), item.source(), item.destination(), item.size());
+                    restored.state = item.state() == ItemState.RUNNING ? ItemState.PENDING : item.state();
+                    restored.done = item.done();
+                    restored.verification = item.verification();
+                    restored.message = item.message();
+                    restored.errorKind = item.error();
+                    restored.writePath = item.partial();
+                    job.items.add(restored);
+                }
+            }
+            jobs.put(job.id, job);
+            return job.id;
+        }
+    }
+
+    public TransferCheckpoint checkpoint(long id) {
+        synchronized (lock) {
+            Job job = jobs.get(id);
+            if (job == null) return null;
+            List<TransferCheckpoint.File> items = new ArrayList<>();
+            if (job.items != null) {
+                for (Item item : job.items) {
+                    items.add(new TransferCheckpoint.File(item.rel, item.srcPath, item.dstPath, item.size,
+                            item.state, item.done, item.verification, item.message, item.errorKind, item.writePath));
+                }
+            }
+            return new TransferCheckpoint(job.state, job.message, new ArrayList<>(job.warnings),
+                    job.dirs == null ? null : new ArrayList<>(job.dirs), items);
+        }
     }
 
     public JobSnapshot snapshot(long id) {

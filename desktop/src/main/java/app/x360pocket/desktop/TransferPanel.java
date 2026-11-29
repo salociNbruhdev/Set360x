@@ -66,8 +66,7 @@ final class TransferPanel {
             throw new IOException("O destino precisa ficar fora da origem.");
         }
         ConflictPolicy policy = overwrite.isSelected() ? ConflictPolicy.OVERWRITE : ConflictPolicy.SKIP_SAME_SIZE;
-        if (overwrite.isSelected() && !app.confirm("Substituir arquivos", "Destino da cópia:\n" + target)) return;
-        app.enqueue(new JobSpec("Cópia de " + name, new LocalEndpoint(from.getParent()), name,
+        app.previewAndEnqueue(new JobSpec("Cópia de " + name, new LocalEndpoint(from.getParent()), name,
                 new LocalEndpoint(to), name).conflict(policy).verify(hash.isSelected() ? VerifyMode.HASH : VerifyMode.SIZE));
     }
 
@@ -102,11 +101,15 @@ final class TransferPanel {
     void restore() {
         app.guarded(() -> {
             var failures = journal.restore();
+            for (JobSnapshot job : queue.snapshots()) {
+                if (job.state.isTerminal()) recorded.put(job.id, job.state);
+            }
+            changed.set(true);
             if (!failures.isEmpty()) app.error("Falha ao restaurar parte da fila:\n" + String.join("\n", failures));
         });
     }
 
-    void reconcile() throws BackingStoreException {
+    void reconcile() throws IOException {
         journal.reconcile(queue.snapshots());
     }
 
@@ -183,8 +186,19 @@ final class TransferPanel {
                 if (item.message != null) result.append(" · ").append(item.message);
             }
             return result.toString();
-        }, message -> JOptionPane.showMessageDialog(app.frame,
-                new JScrollPane(text(message, 16)), "Detalhes da transferência", JOptionPane.INFORMATION_MESSAGE));
+        }, message -> {
+            var job = queue.snapshot(id);
+            if (job.state == JobState.FAILED || job.state == JobState.COMPLETED_WITH_ERRORS) {
+                Object[] options = {"Fechar", "Repetir falhas"};
+                int action = JOptionPane.showOptionDialog(app.frame, new JScrollPane(text(message, 16)),
+                        "Detalhes da transferência", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                        null, options, options[0]);
+                if (action == 1) act(jobId -> !journal.unlock(jobId, true) || queue.retryFailed(jobId));
+            } else {
+                JOptionPane.showMessageDialog(app.frame, new JScrollPane(text(message, 16)),
+                        "Detalhes da transferência", JOptionPane.INFORMATION_MESSAGE);
+            }
+        });
     }
 
     private static String label(JobState state) {

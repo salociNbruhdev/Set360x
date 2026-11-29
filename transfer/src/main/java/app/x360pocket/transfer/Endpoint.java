@@ -35,6 +35,9 @@ public interface Endpoint extends Closeable {
         return i == null || i.isDirectory() ? -1 : i.size();
     }
 
+    /** Espaço livre no armazenamento de destino, ou -1 se o endpoint não informar. */
+    default long usableSpace() throws IOException { return -1; }
+
     /** Aceita iniciar/continuar a partir de um deslocamento (REST, seek). Pode falhar na hora com RESUME_UNSUPPORTED. */
     boolean supportsResume();
 

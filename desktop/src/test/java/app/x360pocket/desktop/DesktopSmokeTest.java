@@ -110,6 +110,11 @@ public final class DesktopSmokeTest {
         await("gerar GOD completo", () -> textContains("Cabeçalho LIVE"));
         Path header = god.resolve("98765432/00007000/55667788");
         GodContentSet.verify(header);
+        try (var image = app.x360pocket.conversion.xdvdfs.FileChannelSource.open(iso)) {
+            long estimated = app.x360pocket.conversion.god.GodPackage.requiredBytes(image);
+            check(estimated == Files.size(header) + Files.size(header.resolveSibling("55667788.data/Data0000")),
+                    "Estimativa da conversão GOD");
+        }
         check(Files.size(header.resolveSibling("55667788.data").resolve("Data0000")) > 0, "Parte de dados GOD");
     }
 
@@ -121,6 +126,7 @@ public final class DesktopSmokeTest {
         field("Origem local", source.getParent().toString());
         field("Pasta de destino", out.toString());
         click("Copiar");
+        answer("Revisar transferência", JOptionPane.OK_OPTION);
         await("copiar pasta local", () -> jobState(0, "Concluído"));
         capture("arquivos");
         check(Arrays.equals(DATA, Files.readAllBytes(out.resolve("origem/subpasta/arquivo"))), "Bytes da cópia local");
@@ -153,6 +159,7 @@ public final class DesktopSmokeTest {
         Path export = Files.createDirectory(temp.resolve("exportado"));
         click("Exportar seleção…");
         choose("Pasta para exportação", export, false);
+        answer("Revisar exportação", JOptionPane.OK_OPTION);
         answer("Exportação de conteúdo", JOptionPane.OK_OPTION);
         check(Files.mismatch(file, export.resolve("1234ABCD/00000002/dlc")) == -1, "Pacote exportado");
 
@@ -176,12 +183,27 @@ public final class DesktopSmokeTest {
         edt(() -> table().setRowSelectionInterval(0, 0));
         click("Exportar seleção…");
         choose("Pasta para exportação", export, false);
+        answer("Revisar exportação", JOptionPane.OK_OPTION);
         answer("Exportação de conteúdo", JOptionPane.OK_OPTION);
         Path exportedGod = export.resolve(relativeGod);
         GodContentSet.verify(exportedGod);
         check(Files.mismatch(header, exportedGod) == -1, "Cabeçalho GOD preservado");
         check(Files.mismatch(header.resolveSibling("55667788.data/Data0000"),
                 exportedGod.resolveSibling("55667788.data/Data0000")) == -1, "Dados GOD preservados");
+
+        field("Buscar jogo", "");
+        await("mostrar vários títulos", () -> table().getRowCount() == 3);
+        edt(() -> table().setRowSelectionInterval(0, 2));
+        Path batch = Files.createDirectory(temp.resolve("exportado-em-lote"));
+        click("Exportar seleção…");
+        choose("Pasta para exportação", batch, false);
+        answer("Revisar exportação", JOptionPane.OK_OPTION);
+        answer("Exportação de conteúdo", JOptionPane.OK_OPTION);
+        check(Files.mismatch(file, batch.resolve("1234ABCD/00000002/dlc")) == -1, "DLC no lote");
+        check(Files.mismatch(newPackage, batch.resolve("1234ABCD/00000002/dlc-novo")) == -1, "Segundo DLC no lote");
+        GodContentSet.verify(batch.resolve(relativeGod));
+        field("Buscar jogo", "98765432");
+        await("voltar ao título GOD", () -> table().getRowCount() == 1);
     }
 
     private static void achievements(Path temp) throws Exception {
@@ -268,16 +290,17 @@ public final class DesktopSmokeTest {
         field("Origem local", source.toString());
         field("Pasta de destino", target.toString());
         click("Copiar");
+        answer("Revisar transferência", JOptionPane.OK_OPTION);
         await("reter transferência com conflito", () -> jobState(3, "Concluído com falhas"));
         close();
         Files.move(conflict, target.resolve("conflito-preservado"));
         Files.write(target.resolve("retomar.bin.x360part"), Arrays.copyOf(DATA, 2));
         launch();
         tab("Arquivos e fila");
-        await("restaurar fila", () -> jobState(0, "Pausado"));
-        edt(() -> table().setRowSelectionInterval(0, 0));
-        click("Retomar");
-        await("retomar cópia após reabertura", () -> jobState(0, "Concluído"));
+        await("restaurar histórico e falhas da fila", () -> jobState(3, "Concluído com falhas"));
+        edt(() -> table().setRowSelectionInterval(3, 3));
+        click("Repetir falhas");
+        await("repetir arquivo com falha após reabertura", () -> jobState(3, "Concluído"));
         check(Files.mismatch(source, conflict) == -1, "Bytes após retomada persistida");
     }
 
@@ -290,6 +313,9 @@ public final class DesktopSmokeTest {
             field("Senha", "xbox");
             click("Salvar…");
             fillPrompt("Console de teste");
+            click("Testar conexão");
+            await("diagnosticar FTP", () -> textContains("Conexão e leitura verificadas"));
+            answer("Diagnóstico de FTP", JOptionPane.OK_OPTION);
             click("Conectar");
             await("listar diretórios FTP", () -> list().getModel().getSize() == 1);
             edt(() -> list().setSelectedIndex(0));
@@ -298,6 +324,7 @@ public final class DesktopSmokeTest {
             Path source = Files.write(temp.resolve("ftp.bin"), DATA);
             click("Enviar…");
             choose("Enviar arquivo ou pasta", source, false);
+            answer("Revisar transferência", JOptionPane.OK_OPTION);
             await("enviar FTP", () -> jobState(1, "Concluído"));
             check(Arrays.equals(DATA, server.fileBytes("/Hdd1/ftp.bin")), "Bytes enviados ao FTP");
 
@@ -309,6 +336,7 @@ public final class DesktopSmokeTest {
             Path destination = Files.createDirectory(temp.resolve("download"));
             click("Baixar…");
             choose("Salvar em pasta local", destination, false);
+            answer("Revisar transferência", JOptionPane.OK_OPTION);
             await("baixar FTP", () -> jobState(2, "Concluído"));
             check(Files.mismatch(source, destination.resolve("ftp.bin")) == -1, "Bytes baixados via FTP");
         }

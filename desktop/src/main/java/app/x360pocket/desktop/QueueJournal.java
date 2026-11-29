@@ -2,7 +2,13 @@ package app.x360pocket.desktop;
 
 import app.x360pocket.ftp.FtpConfig;
 import app.x360pocket.transfer.*;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -21,6 +27,9 @@ final class QueueJournal {
     private final DesktopApp app;
     private final TransferQueue queue;
     private final Preferences root;
+    private final Path checkpoints;
+    private final Map<Long, Long> recordedAt = new HashMap<>();
+    private final Map<Long, JobSnapshot> written = new HashMap<>();
     private final Map<Long, Stored> jobs = new HashMap<>();
 
     private record Stored(String key, String ftpHost, AtomicReference<String> secret) {}
@@ -30,6 +39,8 @@ final class QueueJournal {
         this.app = app;
         this.queue = queue;
         root = app.settings.node("pending-transfers-v1");
+        checkpoints = Path.of(System.getProperty("set360x.queue.dir",
+                Path.of(System.getProperty("user.home"), ".set360x", "transferencias").toString()));
     }
 
     long submit(JobSpec request) throws BackingStoreException {
@@ -70,9 +81,18 @@ final class QueueJournal {
                         .conflict(ConflictPolicy.valueOf(required(saved, "conflict")))
                         .verify(VerifyMode.valueOf(required(saved, "verify")))
                         .useTempFile(saved.getBoolean("tempFile", true));
-                long id = queue.submitPaused(request);
+                Path checkpoint = path(saved.name());
+                long id;
+                if (Files.isRegularFile(checkpoint)) {
+                    try (var in = new DataInputStream(Files.newInputStream(checkpoint))) {
+                        id = queue.restore(request, CheckpointCodec.read(in));
+                    }
+                } else {
+                    id = queue.submitPaused(request);
+                }
                 jobs.put(id, new Stored(saved.name(), source.host != null ? source.host : target.host, secret));
-            } catch (IllegalArgumentException invalid) {
+                written.put(id, queue.snapshot(id));
+            } catch (IOException | IllegalArgumentException invalid) {
                 failures.add(saved.get("label", saved.name()) + " · " + invalid.getMessage());
             }
         }
@@ -91,14 +111,41 @@ final class QueueJournal {
         return true;
     }
 
-    void reconcile(List<JobSnapshot> snapshots) throws BackingStoreException {
+    void reconcile(List<JobSnapshot> snapshots) throws IOException {
         for (JobSnapshot item : snapshots) {
-            if (item.state != JobState.COMPLETED && item.state != JobState.CANCELLED) continue;
             Stored entry = jobs.get(item.id);
-            if (entry != null) {
-                remove(entry.key);
-                jobs.remove(item.id);
+            if (entry == null) continue;
+            JobSnapshot previous = written.get(item.id);
+            long now = System.nanoTime();
+            if (previous != null && previous.state == item.state
+                    && (item.state.isTerminal() || now - recordedAt.getOrDefault(item.id, 0L) < 2_000_000_000L)) continue;
+            var checkpoint = queue.checkpoint(item.id);
+            if (checkpoint != null) {
+                save(entry.key, checkpoint);
+                written.put(item.id, item);
+                recordedAt.put(item.id, now);
             }
+        }
+    }
+
+    private Path path(String key) {
+        return checkpoints.resolve(key + ".job");
+    }
+
+    private void save(String key, TransferCheckpoint checkpoint) throws IOException {
+        Files.createDirectories(checkpoints);
+        Path temp = Files.createTempFile(checkpoints, key, ".new");
+        try {
+            try (var out = new DataOutputStream(Files.newOutputStream(temp))) {
+                CheckpointCodec.write(out, checkpoint);
+            }
+            try {
+                Files.move(temp, path(key), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, path(key), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 

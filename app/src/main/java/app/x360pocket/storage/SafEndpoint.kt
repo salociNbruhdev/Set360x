@@ -26,6 +26,7 @@ class SafEndpoint(
     private val warnings = ArrayList<String>()
 
     override fun label(): String = title
+    override fun usableSpace(): Long = availableSpace(context, root.uri)
 
     private inline fun <T> io(block: () -> T): T = try {
         block()

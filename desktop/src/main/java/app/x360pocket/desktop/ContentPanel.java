@@ -190,7 +190,7 @@ final class ContentPanel {
         gallery.setVisibleRowCount(-1);
         gallery.setFixedCellWidth(176);
         gallery.setFixedCellHeight(152);
-        gallery.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        gallery.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         gallery.setCellRenderer((list, game, index, selected, focus) -> {
             JPanel card = new JPanel(new BorderLayout(0, 4));
             card.setBorder(new EmptyBorder(7, 9, 8, 9));
@@ -316,8 +316,8 @@ final class ContentPanel {
 
     private List<Row> selectedRows() {
         if ("Ícones".equals(viewMode.getSelectedItem())) {
-            GameEntry game = gallery.getSelectedValue();
-            return game == null ? List.of() : model.rows.stream().filter(row -> row.game == game).toList();
+            List<GameEntry> games = gallery.getSelectedValuesList();
+            return model.rows.stream().filter(row -> games.contains(row.game)).toList();
         }
         return Arrays.stream(table.getSelectedRows()).mapToObj(model.rows::get).toList();
     }
@@ -355,6 +355,7 @@ final class ContentPanel {
 
     private record Candidate(Path file, long size, ImportPlan plan) {}
     private record Copy(Path file, long size, String relative, boolean god) {}
+    private record ExportReview(List<Copy> copies, long bytes, long free, List<String> conflicts) {}
     private record Batch(int copied, List<String> messages, boolean cancelled) {}
 
     private void prepareImport() {
@@ -416,8 +417,11 @@ final class ContentPanel {
         if (target == null) return;
         Path destination = TransferPanel.localDirectory(target);
         Path source = root;
-        app.<List<Copy>>run("Preparação da exportação", false, false, task -> {
+        app.<ExportReview>run("Preparação da exportação", false, false, task -> {
             List<Copy> copies = new ArrayList<>();
+            List<String> conflicts = new ArrayList<>();
+            var names = new java.util.HashSet<String>();
+            long bytes = 0;
             for (Row row : selected) {
                 ContentItem item = row.item;
                 ImportPlan plan = ImportPlanner.plan(item.fileName, item.header, true);
@@ -427,9 +431,24 @@ final class ContentPanel {
                             + "\n" + String.join(" ", plan.reasons));
                 }
                 copies.add(new Copy(sourceFile(source, item.path), item.sizeBytes, plan.destRelative, god));
+                bytes = Math.addExact(bytes, item.totalBytes());
+                Path finalPath = destination.resolve(destinationPath(destination, plan.destRelative));
+                if (!names.add(finalPath.toString().toLowerCase(java.util.Locale.ROOT))
+                        || Files.exists(finalPath, LinkOption.NOFOLLOW_LINKS)
+                        || (god && Files.exists(finalPath.resolveSibling(finalPath.getFileName() + ".data"),
+                                LinkOption.NOFOLLOW_LINKS))) conflicts.add(plan.destRelative);
             }
-            return copies;
-        }, copies -> copy("Exportação de conteúdo", destination, copies, false));
+            return new ExportReview(copies, bytes, Files.getFileStore(destination).getUsableSpace(), conflicts);
+        }, review -> {
+            String message = "Origem · " + source + "\nDestino · " + destination
+                    + "\n" + review.copies.size() + " pacote(s) · " + review.bytes + " bytes"
+                    + "\nEspaço livre · " + review.free + " bytes"
+                    + "\n" + review.conflicts.size() + " conflito(s). Os existentes serão preservados."
+                    + (review.conflicts.isEmpty() ? "" : "\n" + String.join("\n",
+                            review.conflicts.subList(0, Math.min(10, review.conflicts.size()))));
+            if (review.conflicts.isEmpty() && review.bytes > review.free) app.error(message + "\nEspaço insuficiente.");
+            else if (app.confirm("Revisar exportação", message)) copy("Exportação de conteúdo", destination, review.copies, false);
+        });
     }
 
     private void copy(String operation, Path destination, List<Copy> copies, boolean rescan) {
