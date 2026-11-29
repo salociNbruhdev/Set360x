@@ -1,0 +1,76 @@
+name: Windows smoke test
+on:
+  push:
+    paths:
+      - '.github/workflows/windows-smoke.yml'
+      - 'desktop/**'
+      - 'content/**'
+      - 'conversion/**'
+      - 'ftp/**'
+      - 'transfer/**'
+      - 'tools/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Gerar instalador e ZIP para Windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes nsis
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/temurin-windows.zip" \
+            https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse
+          build_output=$(bash tools/build-windows.sh "$RUNNER_TEMP/temurin-windows.zip")
+          mapfile -t artifacts < <(printf '%s\n' "$build_output" | tail -n 2)
+          mkdir -p "$RUNNER_TEMP/set360x-windows-artifacts"
+          cp -- "${artifacts[@]}" "$RUNNER_TEMP/set360x-windows-artifacts/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: set360x-windows-smoke
+          path: ${{ runner.temp }}/set360x-windows-artifacts/
+          if-no-files-found: error
+
+  install:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: set360x-windows-smoke
+          path: packages
+      - name: Verificar ZIP, instalação e desinstalação
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $portable = Join-Path $env:RUNNER_TEMP 'set360x-portable'
+          Expand-Archive -Path (Get-Item 'packages/*-windows-x64.zip').FullName -DestinationPath $portable
+          $portableApp = Join-Path $portable 'Set360x'
+          if (!(Test-Path (Join-Path $portableApp 'Set360x.exe'))) { throw 'Launcher portátil ausente.' }
+          $version = & (Join-Path $portableApp 'runtime/bin/java.exe') -jar (Join-Path $portableApp 'app/set360x.jar') --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^Set360x [0-9]+\.[0-9]+\.[0-9]+$') { throw 'Versão portátil inválida.' }
+
+          $exe = (Get-Item 'packages/*-windows-x64-setup.exe').FullName
+          $install = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Instalador terminou com código $($install.ExitCode)." }
+          $root = Join-Path $env:LOCALAPPDATA 'Programs/Set360x'
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Set360x/Set360x.lnk'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Set360x'
+          if (!(Test-Path (Join-Path $root 'Set360x.exe')) -or !(Test-Path $link) -or !(Test-Path $key)) {
+            throw 'Instalação, atalho ou registro de desinstalação ausente.'
+          }
+          $installedVersion = & (Join-Path $root 'runtime/bin/java.exe') -jar (Join-Path $root 'app/set360x.jar') --version
+          if ($LASTEXITCODE -ne 0 -or $installedVersion -ne $version) { throw 'Versões instalada e portátil divergem.' }
+          $uninstall = Start-Process -FilePath (Join-Path $root 'Desinstalar.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path $link) -or (Test-Path $key) -or
+              (Test-Path (Join-Path $root 'app/set360x.jar'))) { throw 'Desinstalação incompleta.' }
